@@ -7,7 +7,7 @@ help:
 	@echo "  make api-test     Run backend pytest"
 	@echo "  make web-install  Install Next.js deps"
 	@echo "  make migrate      Run Alembic migrations"
-	@echo "  make seed         Load sample plot MA-001 + roles"
+	@echo "  make seed         Load demo accounts, without a default plot"
 	@echo "  make worker       Run daily job once (enqueue + drain)"
 	@echo "  make contract     Show shared JSON contract path"
 

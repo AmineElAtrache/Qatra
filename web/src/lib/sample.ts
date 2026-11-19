@@ -1,5 +1,25 @@
 import type { Recommendation } from "./types";
 
+/** Public example id. It is drawn only on /demo and is never a working plot. */
+export const DEMO_PLOT_ID = "MA-001";
+
+export function withoutDemoPlot<T extends { public_id: string }>(plots: T[]): T[] {
+  return plots.filter((plot) => plot.public_id !== DEMO_PLOT_ID);
+}
+
+/** Next free id for a plot the farmer draws. MA-001 stays reserved for /demo. */
+export function nextPlotId(existingIds: string[]): string {
+  const taken = new Set(existingIds);
+  taken.add(DEMO_PLOT_ID);
+  let n = 1;
+  let id = "";
+  do {
+    n += 1;
+    id = `MA-${String(n).padStart(3, "0")}`;
+  } while (taken.has(id));
+  return id;
+}
+
 /**
  * Copy of docs/contract.json (plot MA-001). Shown only in "exemple" mode,
  * always labelled as such — never as a measurement.

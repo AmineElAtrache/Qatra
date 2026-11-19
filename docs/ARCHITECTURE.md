@@ -101,7 +101,7 @@ backend/
   artifacts/                  Runtime snapshots and satellite PNGs (ignored)
 docs/                         Contracts, seat briefs, assumptions, architecture
 monitoring/                   Prometheus and Grafana configuration
-.github/workflows/ci.yml       CI on mvp pushes and pull requests
+.github/workflows/global.yml  CI, contract, web build, and daily agent pipeline
 ```
 
 | Seat | Main responsibility | Integrated Week 5 commit |

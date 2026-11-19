@@ -16,6 +16,7 @@ import {
 import RequireRole from "@/components/ui/RequireRole";
 import StatusBadge from "@/components/ui/StatusBadge";
 import { ApiError, advisorPlots } from "@/lib/api";
+import { withoutDemoPlot } from "@/lib/sample";
 import { ringFromFeature } from "@/lib/geo";
 import { daysSince, fmtMm, isSensitive, stageLabel } from "@/lib/labels";
 import { useSession } from "@/lib/session";
@@ -52,7 +53,7 @@ function Dashboard({ session }: { session: Session }) {
     setLoading(true);
     setError(null);
     try {
-      setPlots(await advisorPlots(session.token));
+      setPlots(withoutDemoPlot(await advisorPlots(session.token)));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) signOut();
       else setError(e instanceof Error ? e.message : "Erreur inattendue.");

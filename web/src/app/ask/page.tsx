@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { CircleAlert, LoaderCircle, MessageCircleQuestion, SendHorizontal } from "lucide-react";
 import RequireRole from "@/components/ui/RequireRole";
 import { ApiError, askQatra, listPlots } from "@/lib/api";
+import { withoutDemoPlot } from "@/lib/sample";
 import { useSession } from "@/lib/session";
 import type { AskAnswer, Plot, Session } from "@/lib/types";
 
@@ -28,8 +29,9 @@ function Chat({ session }: { session: Session }) {
   useEffect(() => {
     listPlots(session.token)
       .then((list) => {
-        setPlots(list);
-        setPlotId(list[0]?.public_id ?? "");
+        const live = withoutDemoPlot(list);
+        setPlots(live);
+        setPlotId((cur) => (live.some((plot) => plot.public_id === cur) ? cur : live[0]?.public_id ?? ""));
       })
       .catch((e) => (e instanceof ApiError && e.status === 401 ? signOut() : setError(e.message)));
   }, [session.token, signOut]);

@@ -296,7 +296,7 @@ qatra/
   docker-compose.yml
   .env.example
   Makefile
-  .github/workflows/ci.yml
+  .github/workflows/global.yml
   docs/
     contract.json          # shared JSON — change only via PR
     assumptions.md

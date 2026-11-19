@@ -1,9 +1,16 @@
-"""Load demo farmer + advisor + MA-001 when DB is up. Backend seat."""
+"""Load demo farmer and advisor accounts. The MA-001 example stays on the web demo page.
+
+This script does not create a plot. A plot drawn in the app is the one that
+gets weather and satellite. If an older seed stored MA-001 on the demo farmer,
+that row is removed so it is not calculated with the real plots.
+"""
+
+import json
 
 from app.core.database import SessionLocal
-from app.core.geo import default_ma001_geojson, geojson_to_text
 from app.core.security import hash_password
-from app.domain.models import Farmer, Plot
+from app.domain.models import Farmer, Message, Plot, Recommendation
+from app.services.explain import last_stored_state_path
 
 
 def _ensure_user(
@@ -52,40 +59,37 @@ def main() -> None:
             role="advisor",
         )
 
-        geom_text = geojson_to_text(default_ma001_geojson())
         plot = db.query(Plot).filter(Plot.public_id == "MA-001").first()
-        if not plot:
-            plot = Plot(
-                public_id="MA-001",
-                owner_id=farmer.id,
-                advisor_id=advisor.id,
-                crop="citrus",
-                stage="fruit_growth",
-                irrigation_method="drip",
-                area_ha=1.2,
-                geom=geom_text,
-            )
-            db.add(plot)
+        if plot is not None and plot.owner_id == farmer.id:
+            db.query(Recommendation).filter(Recommendation.plot_id == plot.id).delete()
+            db.query(Message).filter(Message.plot_id == plot.id).delete()
+            db.delete(plot)
             db.commit()
-        else:
-            if plot.owner_id != farmer.id:
-                raise RuntimeError("MA-001 belongs to another farmer; seed will not replace it")
-            changed = False
-            if plot.advisor_id is None:
-                plot.advisor_id = advisor.id
-                changed = True
-            if not plot.geom:
-                plot.geom = geom_text
-                changed = True
-            if changed:
-                db.commit()
+            _clear_demo_snapshot()
+            print("Removed stored example plot MA-001 from the demo farmer.")
+        elif plot is not None:
+            print("MA-001 belongs to another farmer; left untouched.")
 
         print("Roles ready:")
         print(f"  farmer  {farmer.email} / demo-demo  (role={farmer.role})")
         print(f"  advisor {advisor.email} / demo-demo  (role={advisor.role})")
-        print("Plot: MA-001 (GeoJSON stored)")
+        print("No default plot. Draw one in the app to get a live result.")
+        print("MA-001 remains an example on the web /demo page only.")
     finally:
         db.close()
+
+
+def _clear_demo_snapshot() -> None:
+    """Drop the offline Ask snapshot when it still holds the example plot."""
+    path = last_stored_state_path()
+    if not path.exists():
+        return
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if isinstance(state, dict) and state.get("plot_id") == "MA-001":
+        path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

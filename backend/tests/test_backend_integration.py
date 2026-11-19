@@ -13,7 +13,7 @@ from alembic.config import Config
 from sqlalchemy import inspect
 
 from app.core.database import SessionLocal, engine
-from app.core.geo import default_ma001_geojson
+from app.core.geo import default_ma001_geojson, geojson_to_text
 from app.domain.models import Farmer, Plot, Recommendation
 from app.workers import daily, seed_ma001
 
@@ -29,8 +29,22 @@ def test_clean_migrations_seed_daily_and_downgrade(monkeypatch):
     seed_ma001.main()
     with SessionLocal() as db:
         assert db.query(Farmer).count() == 2
-        plot = db.query(Plot).one()
-        assert plot.advisor_id is not None
+        assert db.query(Plot).count() == 0
+        farmer = db.query(Farmer).filter(Farmer.email == "farmer@example.com").one()
+        advisor = db.query(Farmer).filter(Farmer.email == "advisor@example.com").one()
+        db.add(
+            Plot(
+                public_id="FIELD-1",
+                owner_id=farmer.id,
+                advisor_id=advisor.id,
+                crop="citrus",
+                stage="fruit_growth",
+                irrigation_method="drip",
+                area_ha=1.2,
+                geom=geojson_to_text(default_ma001_geojson()),
+            )
+        )
+        db.commit()
     async def recommendation(**kwargs):
         assert kwargs["geojson"] == default_ma001_geojson()
         return {"engine_version": "integration", "status": "needs_check", "texts": {"fr": "Check"}}

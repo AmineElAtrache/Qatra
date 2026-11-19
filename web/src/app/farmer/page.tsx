@@ -19,6 +19,7 @@ import PlotForm from "@/components/farmer/PlotForm";
 import { ApiError, createPlot, getSatelliteOverlay, listPlots, listRecommendations, pingNotifications, runRecommendation } from "@/lib/api";
 import { closeRing, ringAreaHa, ringFromFeature } from "@/lib/geo";
 import { fmtDate, fmtMm, methodLabel, stageLabel } from "@/lib/labels";
+import { nextPlotId, withoutDemoPlot } from "@/lib/sample";
 import { loadRings, saveRing, useSession } from "@/lib/session";
 import type { Plot, Recommendation, Session } from "@/lib/types";
 
@@ -72,15 +73,14 @@ function Workspace({ session }: { session: Session }) {
     setLoading(true);
     setError(null);
     try {
-      const list = await listPlots(session.token);
+      const list = withoutDemoPlot(await listPlots(session.token));
       setPlots(list);
       setRings(loadRings());
       const entries = await Promise.all(
         list.map(async (p) => [p.public_id, await listRecommendations(session.token, p.public_id).catch(() => [])] as const),
       );
       setHistory(Object.fromEntries(entries));
-      const demoPlot = list.find((plot) => plot.public_id === "MA-001");
-      setSelected((cur) => cur ?? demoPlot?.public_id ?? list[0]?.public_id ?? null);
+      setSelected((cur) => (cur && list.some((plot) => plot.public_id === cur) ? cur : list[0]?.public_id ?? null));
     } catch (e) {
       handleError(e, setError);
     } finally {
@@ -184,7 +184,7 @@ function Workspace({ session }: { session: Session }) {
     }
   }
 
-  const suggestedId = `MA-${String(plots.length + 1).padStart(3, "0")}`;
+  const suggestedId = nextPlotId(plots.map((plot) => plot.public_id));
 
   return (
     <main className="page">
