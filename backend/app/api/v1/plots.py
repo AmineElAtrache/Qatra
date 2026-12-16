@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_farmer
@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.geo import coordinates_to_geojson, geojson_to_text, parse_plot_geom
 from app.domain.models import Farmer, Plot, Recommendation
 from app.services.satellite_service import InvalidGeoJSON, find_overlay_path, validate_polygon
+from app.services import satellite_service
 
 router = APIRouter()
 
@@ -58,12 +59,56 @@ class PlotOut(BaseModel):
     stage: str
     irrigation_method: str
     area_ha: float
+    last_irrigation_on: date | None = None
     geojson: dict[str, Any] | None = None
 
     model_config = {"from_attributes": True}
 
 
-def _normalize_feature(body: PlotCreate) -> dict[str, Any] | None:
+class PlotUpdate(BaseModel):
+    """Omitted fields stay unchanged; only the irrigation date may be cleared."""
+
+    model_config = {"extra": "forbid"}
+    crop: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"\S")
+    stage: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"\S")
+    irrigation_method: str | None = Field(default=None, min_length=1, max_length=32, pattern=r"\S")
+    area_ha: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    last_irrigation_on: date | None = None
+    coordinates: list[list[list[float]]] | None = None
+    geojson: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def validate_changes(self):
+        if not self.model_fields_set:
+            raise ValueError("At least one field is required")
+        for key in self.model_fields_set - {"last_irrigation_on"}:
+            if getattr(self, key) is None:
+                raise ValueError(f"{key} cannot be null")
+        if {"geojson", "coordinates"} <= self.model_fields_set:
+            raise ValueError("Supply either geojson or coordinates")
+        return self
+
+
+class SatelliteAnalysisRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    start_date: date
+    end_date: date
+    earlier_scene_id: str | None = Field(default=None, min_length=1, max_length=256)
+    later_scene_id: str | None = Field(default=None, min_length=1, max_length=256)
+    max_acquisitions: int = Field(default=50, ge=2, le=100)
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if not 0 <= (self.end_date - self.start_date).days <= satellite_service.MAX_ANALYSIS_RANGE_DAYS:
+            raise ValueError("Date window must be ordered and at most 366 days")
+        if bool(self.earlier_scene_id) != bool(self.later_scene_id):
+            raise ValueError("Both scene identifiers are required when selecting scenes")
+        if self.earlier_scene_id and self.earlier_scene_id == self.later_scene_id:
+            raise ValueError("Select two different scenes")
+        return self
+
+
+def _normalize_feature(body: PlotCreate | PlotUpdate) -> dict[str, Any] | None:
     if body.geojson:
         data = body.geojson
         if data.get("type") == "Feature":
@@ -85,8 +130,63 @@ def _plot_out(plot: Plot) -> PlotOut:
         stage=plot.stage,
         irrigation_method=plot.irrigation_method,
         area_ha=plot.area_ha,
+        last_irrigation_on=plot.last_irrigation_on,
         geojson=parse_plot_geom(plot.geom),
     )
+
+
+@router.patch("/{public_id}", response_model=PlotOut)
+def update_plot(
+    public_id: str,
+    body: PlotUpdate,
+    db: Session = Depends(get_db),
+    farmer: Farmer = Depends(get_current_farmer),
+) -> PlotOut:
+    plot = db.query(Plot).filter(Plot.public_id == public_id, Plot.owner_id == farmer.id).first()
+    if plot is None:
+        raise HTTPException(status_code=404, detail="Plot not found")
+    changes = body.model_dump(exclude_unset=True)
+    if "geojson" in changes or "coordinates" in changes:
+        try:
+            feature = _normalize_feature(body)
+            if feature is None:
+                raise ValueError("Plot polygon is required")
+            validate_polygon(feature)
+        except (InvalidGeoJSON, ValueError, IndexError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail="A valid plot polygon is required") from exc
+        plot.geom = geojson_to_text(feature)
+    for key, value in changes.items():
+        if key not in {"geojson", "coordinates"}:
+            setattr(plot, key, value)
+    db.commit()
+    db.refresh(plot)
+    return _plot_out(plot)
+
+
+@router.post("/{public_id}/satellite-analysis")
+async def analyze_satellite(
+    public_id: str,
+    body: SatelliteAnalysisRequest,
+    db: Session = Depends(get_db),
+    user: Farmer = Depends(get_current_farmer),
+) -> dict[str, Any]:
+    query = db.query(Plot).filter(Plot.public_id == public_id)
+    query = query.filter(Plot.advisor_id == user.id) if user.role == "advisor" else query.filter(Plot.owner_id == user.id)
+    plot = query.first()
+    if plot is None:
+        raise HTTPException(status_code=404, detail="Plot not found")
+    try:
+        geojson = parse_plot_geom(plot.geom)
+        if geojson is None:
+            raise ValueError("Missing geometry")
+        validate_polygon(geojson)
+    except (InvalidGeoJSON, ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail="A valid stored plot polygon is required") from exc
+    report = await satellite_service.build_satellite_analysis_report(
+        geojson=geojson,
+        **body.model_dump(),
+    )
+    return {**report, "plot_id": plot.public_id}
 
 
 @router.get("/{public_id}/satellite-overlay")
