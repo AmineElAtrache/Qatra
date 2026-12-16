@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 import tempfile
 from pathlib import Path
@@ -12,6 +11,8 @@ from typing import Any
 import httpx
 
 from app.core.config import settings
+from app.services.agronomy_service import normalize_method
+from app.services.grounding import LANGUAGES, localized, missing_inputs, valid_number
 
 _NO_DATA = {
     "en": "The latest recommendation needs verification. No irrigation amount is available yet.",
@@ -94,36 +95,22 @@ def _get(data: dict[str, Any], *keys: str, default: Any = None) -> Any:
     return default
 
 
-def _valid_number(value: Any) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-    )
+def _depth(value: Any) -> str | None:
+    return str(value) if valid_number(value) and value >= 0 else None
 
 
-def _number(data: dict[str, Any], *keys: str) -> str | None:
-    value = _get(data, *keys)
-    return str(value) if _valid_number(value) else None
-
-
-def _status(data: dict[str, Any]) -> str:
-    return str(_get(data, "status", default="needs_check")).lower()
-
-
-def _show_dose(data: dict[str, Any]) -> bool:
+def _dose(data: dict) -> str | None:
+    # An explicit validation decision always takes precedence over legacy fields.
+    if "status" in data:
+        if data["status"] != "show_dose":
+            return None
+        for key in ("display_dose", "gross_irrigation_mm", "water_volume_mm"):
+            if key in data:
+                return _depth(data[key])
     irrigation = _stored_irrigation(data)
-    return (
-        _status(data) == "show_dose"
-        and (
-            _valid_number(_get(data, "display_dose"))
-            or _valid_number(_get(data, "gross_irrigation_mm"))
-            or _valid_number(_get(data, "water_volume_mm"))
-        )
-    ) or (
-        str(irrigation.get("action", "")).upper() == "IRRIGATE"
-        and _valid_number(irrigation.get("water_volume_mm"))
-    )
+    if str(irrigation.get("action", "")).upper() == "IRRIGATE":
+        return _depth(irrigation.get("water_volume_mm"))
+    return None
 
 
 def _risk(data: dict[str, Any]) -> str | None:
@@ -135,7 +122,7 @@ def _risk(data: dict[str, Any]) -> str | None:
     return str(risk).lower()
 
 
-def _metric_parts(data: dict[str, Any], language: str) -> list[str]:
+def _metric_parts(data: dict[str, Any], language: str, dose: str) -> list[str]:
     labels = {
         "en": (
             ("etc_mm", "ETc"),
@@ -160,16 +147,7 @@ def _metric_parts(data: dict[str, Any], language: str) -> list[str]:
     }[language]
     parts = []
     for key, label in labels:
-        value = _number(data, key)
-        if key == "gross_irrigation_mm" and value is None:
-            value = _number(data, "water_volume_mm")
-            if value is None:
-                irrigation = _stored_irrigation(data)
-                nested_value = irrigation.get("water_volume_mm")
-                if _valid_number(nested_value):
-                    value = str(nested_value)
-            if value is None:
-                value = _number(data, "display_dose")
+        value = dose if key == "gross_irrigation_mm" else _depth(data.get(key))
         if value is not None:
             parts.append(f"{label}: {value} mm")
     return parts
@@ -177,9 +155,16 @@ def _metric_parts(data: dict[str, Any], language: str) -> list[str]:
 
 def _template(data: dict[str, Any], language: str) -> str:
     parts = []
-    if _show_dose(data):
-        metrics = _metric_parts(data, language)
-        method = _get(data, "irrigation_method")
+    dose = _dose(data)
+    if dose is not None:
+        metrics = _metric_parts(data, language, dose)
+        raw_method = data.get("irrigation_method")
+        method_key = normalize_method(raw_method) if isinstance(raw_method, str) else None
+        methods = {
+            "drip": localized("drip", "goutte-à-goutte", "بالتنقيط", "tna9it"),
+            "surface": localized("surface", "gravitaire", "الري السطحي", "s9i set7i"),
+        }
+        method = methods[method_key][language] if method_key else None
         if language == "en":
             text = "Stored irrigation values: " + "; ".join(metrics) + "."
             if method:
@@ -197,10 +182,9 @@ def _template(data: dict[str, Any], language: str) -> str:
             if method:
                 text += f" Tari9a: {method}."
         parts.append(text)
-    elif not _risk(data) and _get(data, "spray_blocked") is None:
-        return _NO_DATA[language]
     else:
         parts.append(_NO_DATA[language])
+    parts.extend(missing_inputs(data, language))
 
     risk = _risk(data)
     if risk:
@@ -241,12 +225,7 @@ def _template(data: dict[str, Any], language: str) -> str:
 
 def template_texts(payload: dict[str, Any]) -> dict[str, str]:
     """Build deterministic responses using only numeric values present in state."""
-    return {
-        "en": _template(payload, "en"),
-        "fr": _template(payload, "fr"),
-        "ar": _template(payload, "ar"),
-        "darija": _template(payload, "darija"),
-    }
+    return {lang: _template(payload, lang) for lang in LANGUAGES}
 
 
 async def ollama_available() -> bool:
