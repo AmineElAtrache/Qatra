@@ -14,7 +14,7 @@ from app.core.security import create_access_token
 from app.domain.models import Farmer, Plot, Recommendation
 from app.main import app
 from app.workers import daily
-from app.api.v1 import ask, jobs, recommendations
+from app.api.v1 import ask, jobs, recommendations, plots
 
 
 @pytest.fixture
@@ -141,3 +141,109 @@ def test_ask_uses_authorized_plot_payload_even_if_snapshot_changes(setup, monkey
     assert response.status_code == 200
     assert handler.call_args.kwargs["last_payload"] == payload
     assert client.post("/api/v1/plots/PRIVATE/ask", json={"question": "Water?"}, headers=headers(users[0])).status_code == 404
+
+
+def test_owner_can_patch_plot_without_rewriting_history(setup):
+    client, users, factory = setup
+    with factory() as db:
+        plot = db.query(Plot).filter_by(public_id="MA-001").one()
+        db.add(Recommendation(plot_id=plot.id, engine_version="test", status="needs_check", payload={"stage": "fruit_growth"}))
+        db.commit()
+    route = "/api/v1/plots/MA-001"
+    response = client.patch(route, headers=headers(users[0]), json={"stage": "flowering", "area_ha": 2.5, "last_irrigation_on": "2026-12-14"})
+    assert response.status_code == 200
+    assert response.json()["stage"] == "flowering"
+    assert response.json()["last_irrigation_on"] == "2026-12-14"
+    assert response.json()["geojson"] == default_ma001_geojson()
+    assert client.get(route, headers=headers(users[0])).json()["area_ha"] == 2.5
+    assert client.patch(route, headers=headers(users[0]), json={"last_irrigation_on": None}).json()["last_irrigation_on"] is None
+    with factory() as db:
+        assert db.query(Recommendation).one().payload == {"stage": "fruit_growth"}
+
+
+def test_patch_plot_authorization_and_validation(setup):
+    client, users, _ = setup
+    route = "/api/v1/plots/MA-001"
+    assert client.patch(route, json={"area_ha": 2}).status_code == 401
+    for user in users[1:]:
+        assert client.patch(route, headers=headers(user), json={"area_ha": 2}).status_code == 404
+    for body in [{}, {"area_ha": 0}, {"stage": None}, {"crop": "   "}, {"owner_id": 2},
+                 {"geojson": {}}, {"geojson": None}, {"coordinates": []},
+                 {"geojson": {"type": "Point", "coordinates": [0, 0]}},
+                 {"geojson": default_ma001_geojson(), "coordinates": []}]:
+        assert client.patch(route, headers=headers(users[0]), json=body).status_code == 422
+    assert client.get(route, headers=headers(users[0])).json()["area_ha"] == 0.0
+
+
+def test_patch_geometry_is_persisted_and_used_by_analysis(setup, monkeypatch):
+    client, users, _ = setup
+    geometry = default_ma001_geojson()
+    for coordinate in geometry["geometry"]["coordinates"][0]:
+        coordinate[0] += 0.01
+    response = client.patch("/api/v1/plots/MA-001", headers=headers(users[0]), json={"geojson": geometry})
+    assert response.status_code == 200
+    run = AsyncMock(return_value={"status": "no_data", "available_acquisitions": []})
+    monkeypatch.setattr(plots.satellite_service, "build_satellite_analysis_report", run)
+    body = {"start_date": "2026-11-01", "end_date": "2026-12-01"}
+    response = client.post("/api/v1/plots/MA-001/satellite-analysis", headers=headers(users[0]), json=body)
+    assert response.status_code == 200
+    assert run.call_args.kwargs["geojson"] == geometry
+    assert response.json()["plot_id"] == "MA-001"
+
+
+def test_recalculation_uses_edited_parcel_profile(setup, monkeypatch):
+    client, users, _ = setup
+    response = client.patch("/api/v1/plots/MA-001", headers=headers(users[0]),
+                            json={"stage": "flowering", "irrigation_method": "surface", "area_ha": 2.5})
+    assert response.status_code == 200
+    run = AsyncMock(return_value={"engine_version": "test", "status": "needs_check", "texts": {}})
+    monkeypatch.setattr(recommendations, "run_recommendation", run)
+    monkeypatch.setattr(recommendations, "save_last_stored_state", lambda payload: None)
+    response = client.post("/api/v1/plots/MA-001/recommendation", headers=headers(users[0]))
+    assert response.status_code == 200
+    assert run.call_args.kwargs["stage"] == "flowering"
+    assert run.call_args.kwargs["irrigation_method"] == "surface"
+    assert run.call_args.kwargs["area_ha"] == 2.5
+
+
+def test_satellite_analysis_scopes_access_before_provider_work(setup, monkeypatch):
+    client, users, _ = setup
+    run = AsyncMock(return_value={"status": "complete", "temporal_comparison": {"ndvi_change": 0.02}})
+    monkeypatch.setattr(plots.satellite_service, "build_satellite_analysis_report", run)
+    route = "/api/v1/plots/MA-001/satellite-analysis"
+    body = {"start_date": "2026-11-01", "end_date": "2026-12-01"}
+    assert client.post(route, json=body).status_code == 401
+    for user in [users[1], users[3]]:
+        assert client.post(route, json=body, headers=headers(user)).status_code == 404
+    run.assert_not_called()
+    for user in [users[0], users[2]]:
+        response = client.post(route, json=body, headers=headers(user))
+        assert response.status_code == 200
+        assert response.json()["temporal_comparison"]["ndvi_change"] == 0.02
+
+
+def test_satellite_analysis_rejects_invalid_windows_and_missing_geometry(setup, monkeypatch):
+    client, users, _ = setup
+    run = AsyncMock()
+    monkeypatch.setattr(plots.satellite_service, "build_satellite_analysis_report", run)
+    body = {"start_date": "2026-11-01", "end_date": "2026-12-01"}
+    for changes in [{"end_date": "2026-10-01"}, {"start_date": "2024-01-01"},
+                    {"max_acquisitions": 101}, {"max_acquisitions": 0},
+                    {"earlier_scene_id": "one"}, {"earlier_scene_id": "one", "later_scene_id": "one"},
+                    {"generate_overlays": True}]:
+        response = client.post("/api/v1/plots/MA-001/satellite-analysis", headers=headers(users[0]), json={**body, **changes})
+        assert response.status_code == 422
+    assert client.post("/api/v1/plots/PRIVATE/satellite-analysis", headers=headers(users[1]), json=body).status_code == 422
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["unavailable", "no_data", "partial"])
+def test_satellite_analysis_preserves_missing_data_states(setup, monkeypatch, status):
+    client, users, _ = setup
+    report = {"status": status, "available_acquisitions": [], "temporal_comparison": None,
+              "missing_data_reasons": ["satellite_api_unavailable"]}
+    monkeypatch.setattr(plots.satellite_service, "build_satellite_analysis_report", AsyncMock(return_value=report))
+    response = client.post("/api/v1/plots/MA-001/satellite-analysis", headers=headers(users[0]),
+                           json={"start_date": "2026-11-01", "end_date": "2026-12-01"})
+    assert response.status_code == 200
+    assert response.json() == {**report, "plot_id": "MA-001"}
