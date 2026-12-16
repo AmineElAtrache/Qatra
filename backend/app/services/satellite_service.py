@@ -31,8 +31,12 @@ MIN_VALID_PIXEL_PCT = 70.0
 DEFAULT_LOOKBACK_DAYS = 10
 MAX_OBSERVATION_AGE_DAYS = 10
 MAX_ANALYSIS_RANGE_DAYS = 366
+DEFAULT_ANALYSIS_MAX_ACQUISITIONS = 50
 REQUIRED_OPTICAL_BANDS = ("B4", "B8", "B11")
 SCL_INVALID_CLASSES = frozenset({0, 1, 2, 3, 8, 9, 10, 11})
+NATIVE_BAND_RESOLUTION_M = {"B4": 10, "B8": 10, "B11": 20, "SCL": 20}
+REQUESTED_PROCESSING_RESOLUTION_M = 10
+PNG_VISUALIZATION_MAX_DIMENSION_PX = 1024
 OVERLAY_PALETTES = {
     "ndvi": ("#440154", "#21918c", "#fde725"),
     "ndmi": ("#8c510a", "#f6e8c3", "#5ab4ac", "#01665e"),
@@ -45,6 +49,44 @@ OVERLAY_FORMULAS = {
     "ndvi_delta": "NDVI_later-NDVI_earlier",
     "ndmi_delta": "NDMI_later-NDMI_earlier",
 }
+SAFE_ACQUISITION_QUALITY_FIELDS = frozenset({
+    "cloud_mask",
+    "excluded_scl_classes",
+    "required_bands",
+    "index_definitions",
+    "native_band_resolution_m",
+    "nominal_processing_resolution_m",
+    "effective_reduction_scale_m",
+    "resampling",
+    "best_effort",
+    "best_effort_limitation",
+    "png_visualization_max_dimension_px",
+    "processing",
+})
+
+
+def _scientific_quality_details(*, processing: str) -> dict[str, Any]:
+    """Metadata safe for reports; scale is nominal unless EE reports otherwise."""
+    return {
+        "cloud_mask": "Sentinel-2 SCL; pixels outside the parcel and masked pixels remain transparent",
+        "excluded_scl_classes": sorted(SCL_INVALID_CLASSES),
+        "required_bands": list(REQUIRED_OPTICAL_BANDS),
+        "index_definitions": {
+            "ndvi": OVERLAY_FORMULAS["ndvi"],
+            "ndmi": OVERLAY_FORMULAS["ndmi"],
+        },
+        "native_band_resolution_m": dict(NATIVE_BAND_RESOLUTION_M),
+        "nominal_processing_resolution_m": REQUESTED_PROCESSING_RESOLUTION_M,
+        "effective_reduction_scale_m": None,
+        "resampling": {
+            "B11": "Native 20 m values are sampled onto the requested 10 m B8 grid using Earth Engine's default nearest-neighbor behavior; this adds no native detail.",
+            "SCL": "Native 20 m mask is sampled onto the requested 10 m grid; this adds no native detail.",
+        },
+        "best_effort": True,
+        "best_effort_limitation": "Earth Engine may coarsen the effective reduction scale; the effective scale is not returned by this workflow.",
+        "png_visualization_max_dimension_px": PNG_VISUALIZATION_MAX_DIMENSION_PX,
+        "processing": processing,
+    }
 
 
 class SatelliteServiceError(RuntimeError):
@@ -109,6 +151,28 @@ class SatelliteSpatialDifference:
     quality: str
     bounds: tuple[float, float, float, float]
     quality_details: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class AcquisitionBatch:
+    """Chronological, bounded acquisitions with collection-level selection metadata."""
+
+    acquisitions: list[SatelliteAcquisition]
+    total_available_count: int
+    truncated: bool
+    selection_policy: str
+    max_acquisitions: int | None
+    explicitly_requested_scene_ids: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "total_available_count": self.total_available_count,
+            "returned_count": len(self.acquisitions),
+            "truncated": self.truncated,
+            "selection_policy": self.selection_policy,
+            "max_acquisitions": self.max_acquisitions,
+            "explicitly_requested_scene_ids": list(self.explicitly_requested_scene_ids),
+        }
 
 
 @dataclass
@@ -325,6 +389,8 @@ async def fetch_indices(
             satellite_source=optical.satellite_source,
             quality="low_valid_pixels",
             reason="no_sentinel1_scene",
+            vigor_map_path=optical.vigor_map_path,
+            ndmi_map_path=optical.ndmi_map_path,
             bounds=optical.bounds,
             quality_details={
                 **optical.quality_details,
@@ -345,14 +411,35 @@ async def fetch_acquisitions(
     end_date: date | str,
     client: TimeSeriesSceneClient | None = None,
     max_acquisitions: int | None = None,
+    required_scene_ids: Sequence[str] | None = None,
 ) -> list[SatelliteAcquisition]:
     """Retrieve sorted, de-duplicated Sentinel-2 acquisitions for a parcel.
 
     This is an optical-only time-series path. It deliberately does not invoke
-    Sentinel-1 fallback because radar cannot provide NDVI or NDMI. Provider
-    scenes are reused from one collection query, and comparison is performed
-    later on the returned observations without another Earth Engine request.
+    Sentinel-1 fallback because radar cannot provide NDVI or NDMI. A supplied
+    cap selects recent scenes first and returns the selection chronologically;
+    required IDs are preserved if they resolve inside the filtered collection.
     """
+    batch = await _fetch_acquisition_batch(
+        geojson=geojson,
+        start_date=start_date,
+        end_date=end_date,
+        client=client,
+        max_acquisitions=max_acquisitions,
+        required_scene_ids=required_scene_ids,
+    )
+    return batch.acquisitions
+
+
+async def _fetch_acquisition_batch(
+    *,
+    geojson: Mapping[str, Any] | BaseGeometry,
+    start_date: date | str,
+    end_date: date | str,
+    client: TimeSeriesSceneClient | None,
+    max_acquisitions: int | None,
+    required_scene_ids: Sequence[str] | None = None,
+) -> AcquisitionBatch:
     geometry = validate_polygon(geojson)
     start = _as_date(start_date)
     end = _as_date(end_date)
@@ -360,20 +447,26 @@ async def fetch_acquisitions(
         raise SatelliteServiceError("invalid_date_window")
     if max_acquisitions is not None and max_acquisitions <= 0:
         raise SatelliteServiceError("invalid_max_acquisitions")
+    requested = list(dict.fromkeys(str(value) for value in (required_scene_ids or ()) if value))
 
     if client is not None:
-        acquisitions = await asyncio.to_thread(client.observe_many, geometry, start, end)
-    else:
-        acquisitions = await asyncio.to_thread(
-            _observe_earth_engine_series,
-            geometry,
-            start,
-            end,
-            max_acquisitions,
-        )
+        raw = await asyncio.to_thread(client.observe_many, geometry, start, end)
+        normalized = _normalize_acquisitions(raw, geometry, start, end)
+        return _bound_acquisitions(normalized, max_acquisitions, requested)
 
-    normalized = _normalize_acquisitions(acquisitions, geometry, start, end)
-    return normalized[:max_acquisitions] if max_acquisitions is not None else normalized
+    observed = await asyncio.to_thread(
+        _observe_earth_engine_series,
+        geometry,
+        start,
+        end,
+        max_acquisitions,
+        requested,
+    )
+    if isinstance(observed, AcquisitionBatch):
+        return observed
+    # Retain compatibility with injected/legacy adapters that return a list.
+    normalized = _normalize_acquisitions(observed, geometry, start, end)
+    return _bound_acquisitions(normalized, max_acquisitions, requested)
 
 
 async def build_satellite_analysis_report(
@@ -387,14 +480,15 @@ async def build_satellite_analysis_report(
     generate_overlays: bool = False,
     client: TimeSeriesSceneClient | None = None,
     spatial_client: SpatialDifferenceClient | None = None,
-    max_acquisitions: int | None = None,
+    max_acquisitions: int | None = DEFAULT_ANALYSIS_MAX_ACQUISITIONS,
+    plot_id: str | None = None,
 ) -> dict[str, Any]:
     """Build a JSON-serializable Satellite analysis for one parcel.
 
     Acquisitions are fetched once and reused for temporal comparison. If no
-    scene IDs are supplied, the earliest and latest returned acquisitions are
-    selected for the temporal summary. Spatial processing is opt-in because it
-    creates additional provider requests and overlays.
+    scene IDs are supplied, the earliest and latest returned acquisitions from
+    the recent-first capped set are selected. Spatial processing is opt-in
+    because it creates additional provider requests and overlays.
     """
     geometry = validate_polygon(geojson)
     start = _as_date(start_date)
@@ -414,6 +508,15 @@ async def build_satellite_analysis_report(
             "ndvi": OVERLAY_FORMULAS["ndvi"],
             "ndmi": OVERLAY_FORMULAS["ndmi"],
         },
+        "quality_details": _scientific_quality_details(processing="earth_engine_server_side_reduction"),
+        "acquisition_selection": {
+            "total_available_count": None,
+            "returned_count": 0,
+            "truncated": False,
+            "selection_policy": _selection_policy(max_acquisitions, (earlier_scene_id, later_scene_id)),
+            "max_acquisitions": max_acquisitions,
+            "explicitly_requested_scene_ids": [value for value in (earlier_scene_id, later_scene_id) if value],
+        },
         "available_acquisitions": [],
         "temporal_comparison": None,
         "spatial_difference": None,
@@ -423,18 +526,24 @@ async def build_satellite_analysis_report(
         ],
     }
     try:
-        acquisitions = await fetch_acquisitions(
+        batch = await _fetch_acquisition_batch(
             geojson=geometry,
             start_date=start,
             end_date=end,
             client=client,
             max_acquisitions=max_acquisitions,
+            required_scene_ids=[value for value in (earlier_scene_id, later_scene_id) if value],
         )
     except SatelliteServiceError as exc:
         report["status"] = "unavailable"
         report["missing_data_reasons"].append(str(exc))
         return report
 
+    acquisitions = batch.acquisitions
+    report["acquisition_selection"] = batch.to_dict()
+    report["quality_details"]["processing"] = (
+        "earth_engine_server_side_reduction" if client is None else "injected_scene_client"
+    )
     report["available_acquisitions"] = [_acquisition_to_dict(item) for item in acquisitions]
     if not acquisitions:
         report["status"] = "no_data"
@@ -445,6 +554,8 @@ async def build_satellite_analysis_report(
         acquisitions, earlier_scene_id, later_scene_id
     )
     report["missing_data_reasons"].extend(selection_reasons)
+    if (earlier_scene_id and selected_earlier is None) or (later_scene_id and selected_later is None):
+        report["missing_data_reasons"].append("requested_scene_not_found_in_geometry_and_date_window")
     if selected_earlier is not None and selected_later is not None:
         try:
             comparison = compare_acquisitions(selected_earlier, selected_later)
@@ -467,13 +578,53 @@ async def build_satellite_analysis_report(
                     later_scene_id=selected_later.scene_id or "",
                     generate_overlay=generate_overlays,
                     client=spatial_client,
+                    plot_id=plot_id or _plot_identifier(geojson),
                 )
                 report["spatial_difference"] = _spatial_difference_to_dict(spatial)
+                if generate_overlays:
+                    overlay_paths = report["spatial_difference"].get("overlay_paths") or {}
+                    if not all(overlay_paths.get(key) for key in ("ndvi_delta", "ndmi_delta")):
+                        report["missing_data_reasons"].append("spatial_overlay_generation_incomplete")
             except SatelliteServiceError as exc:
                 report["missing_data_reasons"].append(str(exc))
 
+    if batch.truncated:
+        report["missing_data_reasons"].append("acquisition_list_truncated")
     report["status"] = "complete" if not report["missing_data_reasons"] else "partial"
     return report
+
+
+def _selection_policy(max_acquisitions: int | None, scene_ids: Sequence[str | None]) -> str:
+    if max_acquisitions is None:
+        return "all_available_chronological"
+    if any(scene_ids):
+        return "recent_first_with_explicit_scene_preservation"
+    return "recent_first_chronological"
+
+
+def _bound_acquisitions(
+    acquisitions: Sequence[SatelliteAcquisition],
+    max_acquisitions: int | None,
+    required_scene_ids: Sequence[str],
+) -> AcquisitionBatch:
+    ordered = list(acquisitions)
+    total = len(ordered)
+    if max_acquisitions is None or total <= max_acquisitions:
+        chosen = ordered
+    else:
+        selected = {item.scene_id: item for item in ordered[-max_acquisitions:]}
+        for item in ordered:
+            if item.scene_id in required_scene_ids:
+                selected[item.scene_id] = item
+        chosen = sorted(selected.values(), key=lambda item: (item.observed_at or "", item.scene_id or ""))
+    return AcquisitionBatch(
+        acquisitions=chosen,
+        total_available_count=total,
+        truncated=len(chosen) < total,
+        selection_policy=_selection_policy(max_acquisitions, required_scene_ids),
+        max_acquisitions=max_acquisitions,
+        explicitly_requested_scene_ids=list(required_scene_ids),
+    )
 
 
 def _select_report_acquisitions(
@@ -505,6 +656,11 @@ def _acquisition_to_dict(acquisition: SatelliteAcquisition) -> dict[str, Any]:
         "quality": acquisition.quality,
         "satellite_source": acquisition.satellite_source,
         "bounds": list(acquisition.bounds) if acquisition.bounds is not None else None,
+        "quality_details": {
+            key: value
+            for key, value in acquisition.quality_details.items()
+            if key in SAFE_ACQUISITION_QUALITY_FIELDS
+        },
     }
 
 
@@ -590,6 +746,7 @@ async def compare_scene_maps(
     later_scene_id: str,
     generate_overlay: bool = True,
     client: SpatialDifferenceClient | None = None,
+    plot_id: str | None = None,
 ) -> SatelliteSpatialDifference:
     """Create clipped pixel-wise NDVI/NDMI deltas for two scene IDs.
 
@@ -597,6 +754,7 @@ async def compare_scene_maps(
     caller-provided raster values are accepted. Sentinel-1 is never used.
     """
     geometry = validate_polygon(geojson)
+    effective_plot_id = plot_id or _plot_identifier(geojson)
     if not earlier_scene_id or not later_scene_id or earlier_scene_id == later_scene_id:
         raise IncompatibleSatelliteObservations("distinct_scene_ids_required")
     if client is not None:
@@ -614,6 +772,7 @@ async def compare_scene_maps(
         earlier_scene_id,
         later_scene_id,
         generate_overlay,
+        effective_plot_id,
     )
 
 
@@ -942,8 +1101,9 @@ def _observe_earth_engine_series(
     start: date,
     end: date,
     max_acquisitions: int | None = None,
-) -> list[SatelliteAcquisition]:
-    """Reduce a bounded Sentinel-2 collection server-side in one batch."""
+    required_scene_ids: Sequence[str] = (),
+) -> AcquisitionBatch:
+    """Reduce the recent Sentinel-2 set plus explicit scenes in one batch."""
     try:
         import ee  # type: ignore
     except ImportError as exc:
@@ -961,11 +1121,37 @@ def _observe_earth_engine_series(
             .filterDate(start.isoformat(), (end + timedelta(days=1)).isoformat())
             .sort("system:time_start")
         )
+        total_available_count = int(collection.size().getInfo())
+        requested = list(dict.fromkeys(str(value) for value in required_scene_ids if value))
+
+        def preserve_scene_identifier(image: Any) -> Any:
+            image = ee.Image(image)
+            return image.set("qatra_scene_id", image.get("system:index"))
+
         if max_acquisitions is not None:
-            collection = collection.limit(max_acquisitions)
+            if max_acquisitions <= 0:
+                raise SatelliteServiceError("invalid_max_acquisitions")
+            recent = collection.sort("system:time_start", False).limit(max_acquisitions).map(preserve_scene_identifier)
+            if requested:
+                explicit = collection.filter(ee.Filter.inList("system:index", requested)).map(preserve_scene_identifier)
+                recent_without_explicit = recent.filter(
+                    ee.Filter.Not(ee.Filter.inList("system:index", requested))
+                )
+                # Collection.distinct() returns a FeatureCollection in the
+                # Earth Engine Python client, which would break the image map
+                # below. Remove requested IDs from the recent subset, then
+                # merge their image collection back exactly once.
+                collection = recent_without_explicit.merge(explicit).sort("system:time_start")
+            else:
+                collection = recent.sort("system:time_start")
+        else:
+            collection = collection.map(preserve_scene_identifier)
         count = int(collection.size().getInfo())
         if count == 0:
-            return []
+            return AcquisitionBatch(
+                [], total_available_count, False,
+                _selection_policy(max_acquisitions, requested), max_acquisitions, requested,
+            )
 
         # Sentinel-2 SR scenes in one collection share the required band
         # schema. Check it once instead of issuing band/property requests per
@@ -978,18 +1164,26 @@ def _observe_earth_engine_series(
                 lambda image: ee.Feature(
                     None,
                     {
-                        "scene_id": image.get("system:index"),
+                        "scene_id": image.get("qatra_scene_id"),
                         "observed_ms": image.get("system:time_start"),
                     },
                 )
             ).getInfo().get("features", [])
-            return _parse_batched_features(
+            parsed = _parse_batched_features(
                 features,
                 geometry,
                 start,
                 end,
                 quality="missing_bands",
                 quality_details={"available_bands": first_bands, "missing_bands": missing_bands},
+            )
+            return AcquisitionBatch(
+                parsed,
+                total_available_count,
+                len(parsed) < total_available_count,
+                _selection_policy(max_acquisitions, requested),
+                max_acquisitions,
+                requested,
             )
 
         def summarize(image: Any) -> Any:
@@ -1019,7 +1213,7 @@ def _observe_earth_engine_series(
             return ee.Feature(
                 None,
                 {
-                    "scene_id": image.get("system:index"),
+                    "scene_id": image.get("qatra_scene_id"),
                     "observed_ms": image.get("system:time_start"),
                     "ndvi": summary.get("NDVI"),
                     "ndmi": summary.get("NDMI_GAO"),
@@ -1028,7 +1222,15 @@ def _observe_earth_engine_series(
             )
 
         features = collection.map(summarize).getInfo().get("features", [])
-        return _parse_batched_features(features, geometry, start, end)
+        parsed = _parse_batched_features(features, geometry, start, end)
+        return AcquisitionBatch(
+            parsed,
+            total_available_count,
+            len(parsed) < total_available_count,
+            _selection_policy(max_acquisitions, requested),
+            max_acquisitions,
+            requested,
+        )
     except EarthEngineUnavailable:
         raise
     except Exception as exc:
@@ -1040,6 +1242,7 @@ def _observe_earth_engine_spatial_difference(
     earlier_scene_id: str,
     later_scene_id: str,
     generate_overlay: bool,
+    plot_id: str | None = None,
 ) -> SatelliteSpatialDifference:
     """Resolve two scenes and compute masked deltas on the later B8 grid."""
     try:
@@ -1146,10 +1349,9 @@ def _observe_earth_engine_spatial_difference(
             bounds=bounds,
             quality_details={
                 "collection": OPTICAL_COLLECTION,
-                "cloud_mask": "SCL",
+                **_scientific_quality_details(processing="aligned_spatial_difference"),
                 "required_bands": REQUIRED_OPTICAL_BANDS,
                 "grid_alignment": "later_scene_B8_projection",
-                "resolution_m": 10,
                 "ndvi_formula": OVERLAY_FORMULAS["ndvi"],
                 "ndmi_formula": OVERLAY_FORMULAS["ndmi"],
                 "delta_ndvi_formula": OVERLAY_FORMULAS["ndvi_delta"],
@@ -1165,7 +1367,7 @@ def _observe_earth_engine_spatial_difference(
                 later_observed,
                 ee,
                 index_type="ndvi_delta",
-                plot_id=_plot_identifier(geometry.__geo_interface__),
+                plot_id=plot_id,
                 scene_id=pair_id,
                 geometry_digest=geometry_digest,
             )
@@ -1175,7 +1377,7 @@ def _observe_earth_engine_spatial_difference(
                 later_observed,
                 ee,
                 index_type="ndmi_delta",
-                plot_id=_plot_identifier(geometry.__geo_interface__),
+                plot_id=plot_id,
                 scene_id=pair_id,
                 geometry_digest=geometry_digest,
             )
@@ -1236,11 +1438,7 @@ def _parse_batched_features(
     """Convert one server-side FeatureCollection response into acquisitions."""
     details = {
         "collection": OPTICAL_COLLECTION,
-        "cloud_mask": "SCL",
-        "required_bands": REQUIRED_OPTICAL_BANDS,
-        "ndvi_formula": OVERLAY_FORMULAS["ndvi"],
-        "ndmi_formula": OVERLAY_FORMULAS["ndmi"],
-        "processing": "server_side_batched",
+        **_scientific_quality_details(processing="server_side_batched"),
         **(quality_details or {}),
     }
     acquisitions: list[SatelliteAcquisition] = []
@@ -1372,7 +1570,10 @@ def _render_overlay(
         ).getThumbURL({"region": region, "dimensions": 1024, "format": "png"})
         # A UUID staging name avoids collisions between workers. The final
         # replace is atomic on the same filesystem.
-        temporary_path = output_dir / f".{output.name}.{uuid.uuid4().hex}.tmp"
+        # The final filename carries full plot, geometry, and scene hashes and
+        # can approach the filesystem's per-component limit. Keep the staging
+        # component short instead of appending another UUID to that filename.
+        temporary_path = output_dir / f".overlay-{uuid.uuid4().hex}.tmp"
         urllib.request.urlretrieve(url, str(temporary_path))
         os.replace(temporary_path, output)
         temporary_path = None
@@ -1441,6 +1642,17 @@ def _safe_filename_token(value: str | None, fallback: str) -> str:
     return token or fallback
 
 
+def _plot_filename_token(plot_id: str | None) -> str:
+    if not plot_id:
+        return "plot-no-id"
+    original = str(plot_id)
+    # Keep the complete identity digest while bounding the slug so even a
+    # delta-map filename plus its extension stays within common path limits.
+    slug = _safe_filename_token(original, "plot")[:32]
+    identity = hashlib.sha256(original.encode("utf-8")).hexdigest()
+    return f"{slug}_{identity}"
+
+
 def _overlay_filename(
     observed: str,
     *,
@@ -1449,11 +1661,11 @@ def _overlay_filename(
     scene_id: str | None = None,
     geometry_digest: str | None = None,
 ) -> str:
-    """Return a deterministic filename that is unique per plot/scene."""
+    """Return a safe deterministic filename scoped to plot, geometry, and scene."""
     index_type, _, _ = _overlay_spec(index_type)
     geometry_token = _safe_filename_token(geometry_digest, "unknown-geometry")
-    scene_digest = hashlib.sha256((scene_id or "unknown-scene").encode("utf-8")).hexdigest()[:12]
-    plot_token = _safe_filename_token(plot_id, "plot")
+    scene_digest = hashlib.sha256((scene_id or "unknown-scene").encode("utf-8")).hexdigest()
+    plot_token = _plot_filename_token(plot_id)
     return f"{index_type}_{plot_token}_{geometry_token}_{_safe_filename_token(observed, 'unknown-date')}_{scene_digest}"
 
 
@@ -1492,7 +1704,7 @@ def _overlay_metadata(
 
 def _geometry_digest(geometry: BaseGeometry) -> str:
     payload = json.dumps(geometry.__geo_interface__, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def find_overlay_path(
@@ -1502,22 +1714,40 @@ def find_overlay_path(
     observed: str,
     directory: str | Path,
     index_type: str = "ndvi",
+    scene_id: str | None = None,
 ) -> Path | None:
     """Resolve an overlay only from trusted plot metadata and a fixed directory."""
     index_type, _, _ = _overlay_spec(index_type)
     root = Path(directory).resolve()
     if not root.is_dir():
         return None
-    prefix = (
-        f"{index_type}_{_safe_filename_token(plot_id, 'plot')}_"
-        f"{_geometry_digest(geometry)}_{_safe_filename_token(observed, 'unknown-date')}_"
-    )
-    for candidate in sorted(root.glob(f"{prefix}*.png"), key=lambda item: item.stat().st_mtime, reverse=True):
+    date_token = _safe_filename_token(observed, "unknown-date")
+    if scene_id is not None:
+        candidate = root / f"{_overlay_filename(observed, index_type=index_type, plot_id=plot_id, scene_id=scene_id, geometry_digest=_geometry_digest(geometry))}.png"
         try:
-            if candidate.is_file() and candidate.resolve().parent == root:
-                return candidate
+            return candidate if candidate.is_file() and candidate.resolve().parent == root else None
+        except OSError:
+            return None
+
+    # Legacy callers that do not know a scene identifier retain date-scoped
+    # lookup compatibility. New authenticated delivery should always pass the
+    # trusted scene ID (or earlier__later pair) for exact artifact selection.
+    new_prefix = f"{index_type}_{_plot_filename_token(plot_id)}_{_geometry_digest(geometry)}_{date_token}_"
+    legacy_prefix = (
+        f"{index_type}_{_safe_filename_token(plot_id, 'plot')}_"
+        f"{_geometry_digest(geometry)[:12]}_{date_token}_"
+    )
+    for prefix in (new_prefix, legacy_prefix):
+        try:
+            candidates = sorted(root.glob(f"{prefix}*.png"), key=lambda item: item.stat().st_mtime, reverse=True)
         except OSError:
             continue
+        for candidate in candidates:
+            try:
+                if candidate.is_file() and candidate.resolve().parent == root:
+                    return candidate
+            except OSError:
+                continue
     return None
 
 

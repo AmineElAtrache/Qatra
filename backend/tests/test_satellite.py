@@ -58,6 +58,31 @@ class FakeSpatialDifferenceClient:
         return self.result
 
 
+def test_compare_scene_maps_preserves_plot_id_for_spatial_renderer(monkeypatch):
+    seen = []
+    expected = sat.SatelliteSpatialDifference(
+        "scene-a", "scene-b", "2026-01-01", "2026-01-20", None, None, 88.0, 90.0, 92.0,
+        "good", tuple(sat.validate_polygon(PLOT).bounds),
+    )
+
+    def fake_observe(geometry, earlier_scene_id, later_scene_id, generate_overlay, plot_id=None):
+        seen.append(plot_id)
+        return expected
+
+    monkeypatch.setattr(sat, "_observe_earth_engine_spatial_difference", fake_observe)
+    feature = {**PLOT, "properties": {"public_id": "PLOT/42"}}
+    result = run(
+        sat.compare_scene_maps(
+            geojson=feature,
+            earlier_scene_id="scene-a",
+            later_scene_id="scene-b",
+            generate_overlay=False,
+        )
+    )
+    assert result is expected
+    assert seen == ["PLOT/42"]
+
+
 def run(coro):
     return asyncio.run(coro)
 
@@ -235,6 +260,25 @@ def test_no_sentinel1_scene_keeps_null_optical_values():
     assert result.reason == "no_sentinel1_scene"
 
 
+def test_low_valid_pixel_result_preserves_masked_optical_overlays(monkeypatch):
+    bounds = tuple(sat.validate_polygon(PLOT).bounds)
+    optical = sat.SatelliteObservation(
+        None, None, FRESH_OBSERVED, 0.0, "sentinel-2", "low_valid_pixels",
+        vigor_map_path="ndvi-invalid.png", ndmi_map_path="ndmi-invalid.png", bounds=bounds,
+    )
+    monkeypatch.setattr(sat, "_observe_earth_engine", lambda *args: optical)
+    monkeypatch.setattr(sat, "_observe_sentinel1", lambda *args: None)
+    result = run(
+        sat.fetch_indices(
+            geojson=PLOT, analysis_date=FRESH_DATE, generate_overlay=True, plot_id="MA-001",
+        )
+    )
+    assert result.ndvi is None and result.ndwi is None
+    assert result.valid_pixel_pct == 0.0
+    assert result.vigor_map_path == "ndvi-invalid.png"
+    assert result.ndmi_map_path == "ndmi-invalid.png"
+
+
 def test_sentinel1_is_used_only_when_a_scene_exists(monkeypatch):
     optical = sat.SatelliteObservation(None, None, None, 20, "sentinel-2", "low_valid_pixels")
     radar = sat.SatelliteObservation(None, None, "2026-10-19", None, "sentinel-1", "radar_fallback")
@@ -350,6 +394,108 @@ def test_fetch_acquisitions_supports_max_count_without_requerying():
     assert len(client.calls) == 1
 
 
+def test_report_caps_recent_acquisitions_and_discloses_truncation():
+    bounds = tuple(sat.validate_polygon(PLOT).bounds)
+    scenes = [
+        sat.SatelliteAcquisition(f"scene-{day}", f"2026-01-{day:02d}", 0.4 + day / 100, 0.1, 90, "good", bounds=bounds)
+        for day in range(1, 6)
+    ]
+    result = run(
+        sat.build_satellite_analysis_report(
+            geojson=PLOT,
+            start_date="2026-01-01",
+            end_date="2026-01-31",
+            client=FakeTimeSeriesClient(scenes),
+            max_acquisitions=3,
+        )
+    )
+    selection = result["acquisition_selection"]
+    assert [scene["scene_id"] for scene in result["available_acquisitions"]] == ["scene-3", "scene-4", "scene-5"]
+    assert [scene["observed_at"] for scene in result["available_acquisitions"]] == sorted(
+        scene["observed_at"] for scene in result["available_acquisitions"]
+    )
+    assert selection == {
+        "total_available_count": 5,
+        "returned_count": 3,
+        "truncated": True,
+        "selection_policy": "recent_first_chronological",
+        "max_acquisitions": 3,
+        "explicitly_requested_scene_ids": [],
+    }
+    assert result["status"] == "partial"
+    assert "acquisition_list_truncated" in result["missing_data_reasons"]
+
+
+def test_report_preserves_explicit_old_scenes_beyond_cap_and_orders_them():
+    bounds = tuple(sat.validate_polygon(PLOT).bounds)
+    scenes = [
+        sat.SatelliteAcquisition(f"scene-{day}", f"2026-01-{day:02d}", 0.4 + day / 100, 0.1, 90, "good", bounds=bounds)
+        for day in range(1, 6)
+    ]
+    result = run(
+        sat.build_satellite_analysis_report(
+            geojson=PLOT,
+            start_date="2026-01-01",
+            end_date="2026-01-31",
+            earlier_scene_id="scene-1",
+            later_scene_id="scene-5",
+            client=FakeTimeSeriesClient(scenes),
+            max_acquisitions=3,
+        )
+    )
+    assert [scene["scene_id"] for scene in result["available_acquisitions"]] == [
+        "scene-1", "scene-3", "scene-4", "scene-5"
+    ]
+    assert result["acquisition_selection"]["returned_count"] == 4
+    assert result["acquisition_selection"]["selection_policy"] == "recent_first_with_explicit_scene_preservation"
+    assert result["temporal_comparison"]["earlier_scene_id"] == "scene-1"
+    assert result["temporal_comparison"]["later_scene_id"] == "scene-5"
+    assert result["status"] == "partial"
+    assert "acquisition_list_truncated" in result["missing_data_reasons"]
+
+
+def test_report_explicit_scene_outside_window_has_specific_reason():
+    client = FakeTimeSeriesClient([
+        sat.SatelliteAcquisition("scene-in-window", "2026-01-10", 0.4, 0.1, 90, "good"),
+        sat.SatelliteAcquisition("scene-outside", "2025-12-31", 0.5, 0.2, 90, "good"),
+    ])
+    result = run(
+        sat.build_satellite_analysis_report(
+            geojson=PLOT,
+            start_date="2026-01-01",
+            end_date="2026-01-31",
+            earlier_scene_id="scene-outside",
+            later_scene_id="scene-in-window",
+            client=client,
+        )
+    )
+    assert "requested_scene_not_found_in_geometry_and_date_window" in result["missing_data_reasons"]
+    assert result["status"] == "partial"
+
+
+def test_acquisition_quality_metadata_is_scientific_and_allowlisted():
+    acquisition = sat.SatelliteAcquisition(
+        "safe-scene", "2026-01-10", 0.4, 0.1, 90, "good",
+        quality_details={
+            **sat._scientific_quality_details(processing="server_side_batched"),
+            "access_token": "must-not-serialize",
+            "credentials_path": "must-not-serialize",
+            "ee_image": object(),
+            "collection": "internal-provider-field",
+        },
+    )
+    serialized = sat._acquisition_to_dict(acquisition)
+    details = serialized["quality_details"]
+    assert details["excluded_scl_classes"] == [0, 1, 2, 3, 8, 9, 10, 11]
+    assert details["native_band_resolution_m"] == {"B4": 10, "B8": 10, "B11": 20, "SCL": 20}
+    assert details["nominal_processing_resolution_m"] == 10
+    assert details["effective_reduction_scale_m"] is None
+    assert details["best_effort"] is True
+    assert "20 m" in details["resampling"]["B11"]
+    assert details["png_visualization_max_dimension_px"] == 1024
+    assert not {"access_token", "credentials_path", "ee_image", "collection"} & details.keys()
+
+
 def test_analysis_report_complete_reuses_acquisitions_and_is_json_serializable():
     bounds = tuple(sat.validate_polygon(PLOT).bounds)
     acquisitions = [
@@ -380,6 +526,31 @@ def test_analysis_report_complete_reuses_acquisitions_and_is_json_serializable()
     assert result["temporal_comparison"]["ndmi_change"] == -0.06
     assert result["spatial_difference"]["overlay_paths"] == {"ndvi_delta": "ndvi.png", "ndmi_delta": "ndmi.png"}
     assert spatial_client.calls[0][3] is True
+
+
+def test_analysis_report_marks_requested_missing_spatial_overlays_partial():
+    bounds = tuple(sat.validate_polygon(PLOT).bounds)
+    acquisitions = [
+        sat.SatelliteAcquisition("scene-a", "2026-01-10", 0.42, 0.18, 88, "good", bounds=bounds),
+        sat.SatelliteAcquisition("scene-b", "2026-01-20", 0.55, 0.12, 92, "good", bounds=bounds),
+    ]
+    spatial = sat.SatelliteSpatialDifference(
+        "scene-a", "scene-b", "2026-01-10", "2026-01-20", None, None, 88, 88, 92, "good", bounds,
+    )
+    result = run(
+        sat.build_satellite_analysis_report(
+            geojson=PLOT,
+            start_date="2026-01-01",
+            end_date="2026-01-31",
+            include_spatial_difference=True,
+            generate_overlays=True,
+            client=FakeTimeSeriesClient(acquisitions),
+            spatial_client=FakeSpatialDifferenceClient(spatial),
+        )
+    )
+    assert result["spatial_difference"]["overlay_paths"] == {"ndvi_delta": None, "ndmi_delta": None}
+    assert "spatial_overlay_generation_incomplete" in result["missing_data_reasons"]
+    assert result["status"] == "partial"
 
 
 def test_analysis_report_partial_selection_preserves_missing_reason():
@@ -462,8 +633,8 @@ def test_batched_feature_response_preserves_nulls_and_quality():
 def test_earth_engine_temporal_path_receives_deterministic_max_count(monkeypatch):
     calls = []
 
-    def fake_series(geometry, start, end, max_acquisitions=None):
-        calls.append((start, end, max_acquisitions))
+    def fake_series(geometry, start, end, max_acquisitions=None, required_scene_ids=()):
+        calls.append((start, end, max_acquisitions, tuple(required_scene_ids)))
         return [sat.SatelliteAcquisition("scene-a", "2026-01-01", 0.4, 0.1, 90, "good")]
 
     monkeypatch.setattr(sat, "_observe_earth_engine_series", fake_series)
@@ -476,7 +647,7 @@ def test_earth_engine_temporal_path_receives_deterministic_max_count(monkeypatch
         )
     )
     assert len(result) == 1
-    assert calls == [(date(2026, 1, 1), date(2026, 1, 31), 1)]
+    assert calls == [(date(2026, 1, 1), date(2026, 1, 31), 1, ())]
 
 
 def test_compare_acquisitions_returns_raw_index_changes_and_shared_coverage():
@@ -591,16 +762,37 @@ def test_compare_scene_maps_rejects_low_quality_client_result():
         )
 
 
-def _rgba_png() -> bytes:
-    """Small 2x1 PNG with one transparent and one opaque pixel."""
+def _rgba_png(alpha=(0, 255)) -> bytes:
+    """Small 2x1 RGBA PNG with caller-controlled alpha for deterministic mask checks."""
     signature = b"\x89PNG\r\n\x1a\n"
 
     def chunk(kind, payload):
         return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
 
     ihdr = struct.pack(">IIBBBBB", 2, 1, 8, 6, 0, 0, 0)
-    scanline = b"\x00\x00\x00\x00\x00\xff\xff\x00\x00"
+    scanline = b"\x00\x00\x00\x00" + bytes([alpha[0]]) + b"\xff\xff\x00" + bytes([alpha[1]])
     return signature + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(scanline)) + chunk(b"IEND", b"")
+
+
+def _rgba_alpha_values(png: bytes) -> list[int]:
+    position = 8
+    compressed = []
+    width = height = color_type = 0
+    while position < len(png):
+        length = struct.unpack(">I", png[position : position + 4])[0]
+        kind = png[position + 4 : position + 8]
+        payload = png[position + 8 : position + 8 + length]
+        position += 12 + length
+        if kind == b"IHDR":
+            width, height, depth, color_type, *_ = struct.unpack(">IIBBBBB", payload)
+        elif kind == b"IDAT":
+            compressed.append(payload)
+        elif kind == b"IEND":
+            break
+    assert color_type == 6
+    raw = zlib.decompress(b"".join(compressed))
+    stride = width * 4
+    return [raw[row * (stride + 1) + 1 + pixel * 4 + 3] for row in range(height) for pixel in range(width)]
 
 
 class FakeOverlayImage:
@@ -624,8 +816,14 @@ class FakeOverlayImage:
 def test_overlay_clips_to_polygon_and_writes_alpha_png(request, monkeypatch):
     overlay_dir = Path("artifacts")
     image = FakeOverlayImage()
+    staged_names = []
     monkeypatch.setattr(settings, "satellite_overlay_dir", str(overlay_dir))
-    monkeypatch.setattr(sat.urllib.request, "urlretrieve", lambda url, target: Path(target).write_bytes(_rgba_png()))
+
+    def write_png(url, target):
+        staged_names.append(Path(target).name)
+        Path(target).write_bytes(_rgba_png())
+
+    monkeypatch.setattr(sat.urllib.request, "urlretrieve", write_png)
 
     result = sat._render_overlay(
         image,
@@ -640,6 +838,9 @@ def test_overlay_clips_to_polygon_and_writes_alpha_png(request, monkeypatch):
     output = Path(result)
     request.addfinalizer(lambda: output.unlink(missing_ok=True))
     assert output.is_file()
+    assert len(output.name) < 255
+    assert len(staged_names) == 1 and len(staged_names[0]) < 80
+    assert staged_names[0].startswith(".overlay-")
     assert image.clip_region == "polygon-region"
     assert image.thumb_params == {"region": "polygon-region", "dimensions": 1024, "format": "png"}
     assert image.visualize_args["forceRgbOutput"] is True
@@ -648,6 +849,24 @@ def test_overlay_clips_to_polygon_and_writes_alpha_png(request, monkeypatch):
     assert struct.unpack(">I", png[16:20])[0] == 2
     assert struct.unpack(">I", png[20:24])[0] == 1
     assert png[25] == 6  # RGBA color type
+    assert _rgba_alpha_values(png) == [0, 255]
+
+
+def test_invalid_pixels_remain_fully_transparent_in_png(request, monkeypatch):
+    monkeypatch.setattr(settings, "satellite_overlay_dir", "artifacts")
+    monkeypatch.setattr(sat.urllib.request, "urlretrieve", lambda url, target: Path(target).write_bytes(_rgba_png((0, 0))))
+    result = sat._render_overlay(
+        FakeOverlayImage(),
+        "parcel-region",
+        "2026-10-04",
+        object(),
+        plot_id="MA-001",
+        scene_id="fully-masked-scene",
+        geometry_digest="geometry-a",
+    )
+    output = Path(result)
+    request.addfinalizer(lambda: output.unlink(missing_ok=True))
+    assert _rgba_alpha_values(output.read_bytes()) == [0, 0]
 
 
 def test_ndvi_and_ndmi_overlay_types_use_distinct_palettes_and_metadata(request, monkeypatch):
@@ -727,6 +946,58 @@ def test_overlay_filename_is_stable_and_distinct_per_plot_geometry_and_scene():
     assert first != ndmi
     assert ndmi.startswith("ndmi_MA-001_")
     assert first.endswith(".png") is False
+
+
+def test_overlay_filename_hashes_plot_geometry_and_scene_pair_without_paths():
+    traversal = sat._overlay_filename(
+        "2026-11-01", index_type="ndvi_delta", plot_id="../MA-001", scene_id="early__late",
+        geometry_digest=sat._geometry_digest(sat.validate_polygon(PLOT)),
+    )
+    safe = sat._overlay_filename(
+        "2026-11-01", index_type="ndvi_delta", plot_id="MA-001", scene_id="early__late",
+        geometry_digest=sat._geometry_digest(sat.validate_polygon(PLOT)),
+    )
+    other_pair = sat._overlay_filename(
+        "2026-11-01", index_type="ndvi_delta", plot_id="MA-001", scene_id="early__later",
+        geometry_digest=sat._geometry_digest(sat.validate_polygon(PLOT)),
+    )
+    other_geometry = sat._overlay_filename(
+        "2026-11-01", index_type="ndvi_delta", plot_id="MA-001", scene_id="early__late",
+        geometry_digest=sat._geometry_digest(sat.validate_polygon({
+            "type": "Polygon",
+            "coordinates": [[[-7.59, 33.57], [-7.58, 33.57], [-7.58, 33.58], [-7.59, 33.58], [-7.59, 33.57]]],
+        })),
+    )
+    assert "/" not in traversal and "\\" not in traversal and ".." not in traversal
+    assert traversal != safe
+    assert safe != other_pair
+    assert safe != other_geometry
+    assert len(sat._geometry_digest(sat.validate_polygon(PLOT))) == 64
+
+
+def test_find_overlay_path_can_resolve_exact_scene_pair(tmp_path):
+    geometry = sat.validate_polygon(PLOT)
+    expected_name = sat._overlay_filename(
+        "2026-12-16", index_type="ndvi_delta", plot_id="MA-001",
+        scene_id="scene-earlier__scene-later", geometry_digest=sat._geometry_digest(geometry),
+    ) + ".png"
+    other_name = sat._overlay_filename(
+        "2026-12-16", index_type="ndvi_delta", plot_id="MA-001",
+        scene_id="scene-earlier__other-later", geometry_digest=sat._geometry_digest(geometry),
+    ) + ".png"
+    (tmp_path / expected_name).write_bytes(b"expected")
+    (tmp_path / other_name).write_bytes(b"other")
+
+    found = sat.find_overlay_path(
+        plot_id="MA-001", geometry=geometry, observed="2026-12-16",
+        directory=tmp_path, index_type="ndvi_delta", scene_id="scene-earlier__scene-later",
+    )
+    missing = sat.find_overlay_path(
+        plot_id="MA-001", geometry=geometry, observed="2026-12-16",
+        directory=tmp_path, index_type="ndvi_delta", scene_id="unknown-pair",
+    )
+    assert found == tmp_path / expected_name
+    assert missing is None
 
 
 def test_overlay_failure_returns_null_and_cleans_temporary_file(monkeypatch):
