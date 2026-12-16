@@ -99,6 +99,17 @@ def with_satellite_analysis(payload: dict, analysis: dict | None) -> dict:
     return {**payload, "satellite_analysis": analysis} if analysis is not None else payload
 
 
+def refresh_snapshot_analysis(plot_id: str, analysis: dict | None) -> None:
+    """Keep the existing offline snapshot in sync only for its own plot."""
+    try:
+        state = load_last_stored_state()
+    except ValueError:
+        return
+    if state.get("plot_id") == plot_id:
+        state.pop("satellite_analysis", None)
+        save_last_stored_state(with_satellite_analysis(state, analysis))
+
+
 def _stored_irrigation(data: dict[str, Any]) -> dict[str, Any]:
     irrigation = data.get("irrigation_recommendation")
     return irrigation if isinstance(irrigation, dict) else {}
