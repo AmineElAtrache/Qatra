@@ -1,5 +1,12 @@
 .PHONY: up down build logs api-test web-install migrate seed worker contract help
 
+# Keep the local live-imagery credential mount on every stack operation.
+# Without the override, `up` can recreate the API without Earth Engine auth.
+COMPOSE = docker compose
+ifneq ($(wildcard docker-compose.gee.yml),)
+COMPOSE += -f docker-compose.yml -f docker-compose.gee.yml
+endif
+
 help:
 	@echo "Qatra shortcuts"
 	@echo "  make up           Start db, Redis, API, web"
@@ -12,16 +19,16 @@ help:
 	@echo "  make contract     Show shared JSON contract path"
 
 up:
-	docker compose up --build -d
+	$(COMPOSE) up --build -d
 
 down:
-	docker compose down
+	$(COMPOSE) down
 
 build:
-	docker compose build
+	$(COMPOSE) build
 
 logs:
-	docker compose logs -f api web
+	$(COMPOSE) logs -f api web
 
 api-test:
 	cd backend && python -m pytest -q
@@ -30,13 +37,13 @@ web-install:
 	cd web && npm install
 
 migrate:
-	docker compose exec api alembic upgrade head
+	$(COMPOSE) exec api alembic upgrade head
 
 seed:
-	docker compose exec api python -m app.workers.seed_ma001
+	$(COMPOSE) exec api python -m app.workers.seed_ma001
 
 worker:
-	docker compose exec api python -m app.workers.daily --once
+	$(COMPOSE) exec api python -m app.workers.daily --once
 
 contract:
 	@echo docs/contract.json
