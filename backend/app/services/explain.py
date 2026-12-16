@@ -12,8 +12,20 @@ import httpx
 
 from app.core.config import settings
 from app.services.agronomy_service import normalize_method
-from app.services.grounding import LANGUAGES, localized, missing_inputs, valid_number
+from app.services.grounding import LANGUAGES, absent_metrics, localized, missing_inputs, satellite_text, valid_number
 
+_NO_RECOMMENDATION = localized(
+    "No recommendation is stored for this plot yet.",
+    "Aucune recommandation n’est encore enregistrée pour cette parcelle.",
+    "لا توجد توصية مسجلة لهذه القطعة بعد.",
+    "Mazal ma tsjjlat 7tta tawsiya lhad lard.",
+)
+_NO_REASON = localized(
+    "The saved results give no specific reason for missing data.",
+    "Les résultats enregistrés ne précisent pas la cause des données manquantes.",
+    "لا تحدد النتائج المسجلة سبب نقص البيانات.",
+    "Natayj li tsjjlo ma fihomch sabab dyal na9s lma3loumat.",
+)
 _NO_DATA = {
     "en": "The latest recommendation needs verification. No irrigation amount is available yet.",
     "fr": "La dernière recommandation doit être vérifiée. Aucune dose d'irrigation n'est disponible.",
@@ -53,7 +65,7 @@ def load_last_stored_state() -> dict[str, Any]:
     """Load the last recommendation snapshot, failing explicitly on invalid JSON."""
     path = last_stored_state_path()
     if not path.exists():
-        return {"status": "needs_check"}
+        return {}
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -80,6 +92,11 @@ def save_last_stored_state(state: dict[str, Any]) -> None:
         temporary_path.replace(path)
     except OSError as exc:
         raise ValueError(f"Unable to save Ask Qatra state at {path}") from exc
+
+
+def with_satellite_analysis(payload: dict, analysis: dict | None) -> dict:
+    """Enrich Ask's copy without changing the recommendation or its replay."""
+    return {**payload, "satellite_analysis": analysis} if analysis is not None else payload
 
 
 def _stored_irrigation(data: dict[str, Any]) -> dict[str, Any]:
@@ -245,14 +262,22 @@ async def explain(payload: dict[str, Any]) -> dict[str, str]:
 
 
 def _language(question: str, language: str | None = None) -> str:
-    if language and language.lower().split("-")[0] in {"en", "fr", "ar"}:
-        return language.lower().split("-")[0]
+    override = (language or "").lower().split("-")[0]
+    if override in LANGUAGES:
+        return override
     if re.search(r"[\u0600-\u06ff]", question):
         return "ar"
-    if re.search(r"\b(lma|s9i|sqi|doza|wach|chno)\b", question.lower()):
-        return "darija"
     if re.search(
-        r"\b(comment|combien|eau|irrigation|besoin|risque|maladie|vent|culture)\b|[àâçéèêëîïôùûüÿœ]",
+        r"\b(lma|s9i|sqi|doza|wach|chno|3lach|3lash|ach|fin|kifach|dyal|tswira|tsawer|"
+        r"bddl|tbeddel|na9s[ain]*|makaynach)\b", question.lower(),
+    ):
+        return "darija"
+    if re.search(r"\b(why|what|when|how|did|is|missing|unavailable)\b", question.lower()):
+        return "en"
+    if re.search(
+        r"\b(pourquoi|comment|combien|quel|quelle|que|les|des|une|du|mon|manque|manquent|"
+        r"manquantes?|indisponible|variation|changement|eau|irrigation|besoin|risque|"
+        r"maladie|vent|culture|traiter)\b|[àâçéèêëîïôùûüÿœ]",
         question.lower(),
     ):
         return "fr"
@@ -261,6 +286,16 @@ def _language(question: str, language: str | None = None) -> str:
 
 def _topic(question: str) -> str:
     normalized = question.lower()
+    if any(word in normalized for word in (
+        "ndvi", "ndmi", "ndwi", "satellit", "sentinel", "image", "imagery", "radar",
+        "vegetation", "végétation", "satilit", "satlit", "tswira", "tsawer", "تصوير", "صور", "قمر", "أقمار", "مؤشر",
+    )):
+        return "satellite"
+    if any(word in normalized for word in (
+        "missing", "unavailable", "no data", "needs_check", "manqu", "indisponible", "incompl",
+        "vérifier", "ناقص", "مفقود", "غير متاح", "التحقق", "na9s", "makaynach",
+    )):
+        return "missing"
     if any(
         word in normalized
         for word in ("irrig", "water", "eau", "lma", "s9i", "sqi", "سقي", "ماء", "ري")
@@ -272,75 +307,50 @@ def _topic(question: str) -> str:
     ):
         return "disease"
     if any(
-        word in normalized for word in ("wind", "spray", "vent", "pulv", "رش", "ريح")
+        word in normalized for word in ("wind", "spray", "vent", "pulv", "traiter", "رش", "ريح")
     ):
         return "spray"
     return "general"
 
 
-def _reference_quotes(topic: str) -> list[tuple[str, str]]:
-    keywords = {
-        "irrigation": (
-            "rain",
-            "demand",
-            "irrigation",
-            "dose",
-            "root zone",
-            "crop coefficient",
-            "etc",
-        ),
-        "disease": ("risk", "temperature", "humidity", "rain", "disease"),
-        "spray": ("spray", "wind", "blocked"),
-        "general": ("explanation", "stored", "reference"),
-    }[topic]
-    quotes: list[tuple[str, str]] = []
-    for page in list_reference_pages():
-        if topic == "irrigation" and "fao" not in page.parts:
-            continue
-        if topic in {"disease", "spray"} and "inra" not in page.parts:
-            continue
-        source = "FAO" if "fao" in page.parts else "INRA"
-        paragraphs = page.read_text(encoding="utf-8").split("\n\n")
-        for paragraph in paragraphs:
-            if "|" in paragraph:
-                continue
-            text = " ".join(
-                line.strip().lstrip("- ").strip() for line in paragraph.splitlines()
-            ).strip()
-            lowered = text.lower()
-            if (
-                not text
-                or text.startswith("#")
-                or text.startswith("|")
-                or text.startswith("`")
-                or text.startswith("Source:")
-                or text.startswith("Reference")
-                or len(text) < 40
-                or any(char.isdigit() for char in text)
-                or re.search(r"\bmm\b|_[a-z]+", lowered)
-                or not any(word in lowered for word in keywords)
-            ):
-                continue
-            quotes.append((source, text))
-            if len(quotes) == 2:
-                return quotes
-    return quotes
+# Only translated, qualitative summaries of the local reference pages are
+# allowed in replies. Markdown tables and example measurements stay out.
+_REFERENCES = {
+    "irrigation": ("fao/02_water_balance.md", localized(
+        "Reference (FAO): Effective rain reduces irrigation demand.",
+        "Référence (FAO): La pluie utile réduit le besoin en irrigation.",
+        "المرجع (FAO): تقلل الأمطار الفعالة من الحاجة إلى الري.",
+        "Marja3 (FAO): Chta nafi3a katn9es l7aja l s9i.",
+    )),
+    "disease": ("inra/01_disease_risk.md", localized(
+        "Reference (INRA): Risk factors include temperature, humidity and recent rain.",
+        "Référence (INRA): La température, l’humidité et les pluies récentes influencent le risque.",
+        "المرجع (INRA): تشمل عوامل الخطر الحرارة والرطوبة والأمطار الأخيرة.",
+        "Marja3 (INRA): Skhouniya, rtouba w chta lkhra kay2ettro 3la lkhatar.",
+    )),
+    "spray": ("inra/01_disease_risk.md", localized(
+        "Reference (INRA): Strong wind can prevent spraying.",
+        "Référence (INRA): Un vent fort peut empêcher la pulvérisation.",
+        "المرجع (INRA): قد تمنع الرياح القوية الرش.",
+        "Marja3 (INRA): Rri7 l9wiya t9der tmne3 rrach.",
+    )),
+}
 
 
-def _localized_answer(question: str, payload: dict[str, Any], language: str) -> str:
-    answer = _template(payload, language)
-    quotes = _reference_quotes(_topic(question))
-    if quotes:
-        quote_label = {
-            "en": "Reference",
-            "fr": "Référence",
-            "ar": "المرجع",
-            "darija": "Marja3",
-        }[language]
-        answer += " " + " ".join(
-            f"{quote_label} ({source}): “{quote}”" for source, quote in quotes
-        )
-    return answer
+def _missing_text(payload: dict, language: str) -> str:
+    parts = missing_inputs(payload, language)
+    analysis = payload.get("satellite_analysis")
+    if isinstance(analysis, dict):
+        parts.extend(missing_inputs(analysis, language))
+    if not payload or payload.keys() == {"satellite_analysis"}:
+        parts.insert(0, _NO_RECOMMENDATION[language])
+    else:
+        if not parts:
+            parts.extend(absent_metrics(payload, language))
+            parts.append(_NO_REASON[language])
+        if payload.get("status") in ("show_dose", "needs_check") and _dose(payload) is None:
+            parts.insert(0, _NO_DATA[language])
+    return " ".join(dict.fromkeys(parts))
 
 
 async def ask_qatra(
@@ -349,12 +359,29 @@ async def ask_qatra(
     language: str | None = None,
 ) -> dict[str, str]:
     """Unified Ask handler for app and messaging webhooks."""
-    payload = last_payload if last_payload is not None else load_last_stored_state()
-    texts = await explain(payload)
-    response_language = _language(question, language)
+    if last_payload is None:
+        try:
+            last_payload = load_last_stored_state()
+        except ValueError:
+            last_payload = {}
+    payload = last_payload
+    language = _language(question, language)
+    topic = _topic(question)
+    if topic == "satellite":
+        texts = {lang: satellite_text(payload, lang) for lang in LANGUAGES}
+    elif topic == "missing":
+        texts = {lang: _missing_text(payload, lang) for lang in LANGUAGES}
+    elif not payload or payload.keys() == {"satellite_analysis"}:
+        texts = _NO_RECOMMENDATION
+    else:
+        texts = template_texts(payload)
+        if topic in _REFERENCES and not missing_inputs(payload, "en"):
+            path, summary = _REFERENCES[topic]
+            if (knowledge_dir() / path).is_file() and (topic != "irrigation" or _dose(payload) is not None):
+                texts = {lang: f"{text} {summary[lang]}" for lang, text in texts.items()}
     return {
         **texts,
-        "language": response_language,
-        "answer": _localized_answer(question, payload, response_language),
-        "note": "Answered deterministically from the last stored state and static FAO/INRA references.",
+        "language": language,
+        "answer": texts[language],
+        "note": "Answered from stored results and qualitative references only.",
     }
