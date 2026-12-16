@@ -8,7 +8,12 @@ import { withoutDemoPlot } from "@/lib/sample";
 import { useSession } from "@/lib/session";
 import type { AskAnswer, Plot, Session } from "@/lib/types";
 
-const SUGGESTIONS = ["Pourquoi cette dose aujourd'hui ?", "Est-ce que je peux traiter ?", "Pourquoi faut-il vérifier ?"];
+const SUGGESTIONS = [
+  "Pourquoi cette dose aujourd'hui ?",
+  "Est-ce que je peux traiter ?",
+  "Quelles données manquent ?",
+  "Comment le NDVI et le NDMI ont-ils évolué ?",
+];
 
 type Msg = { id: number; from: "me" | "bot"; text?: string; answer?: AskAnswer["answer"] };
 
@@ -70,7 +75,12 @@ function Chat({ session }: { session: Session }) {
             className="select"
             style={{ width: "auto", minHeight: 36 }}
             value={plotId}
-            onChange={(e) => setPlotId(e.target.value)}
+            disabled={busy}
+            onChange={(e) => {
+              setPlotId(e.target.value);
+              setMsgs([]);
+              setError(null);
+            }}
             aria-label="Parcelle"
           >
             {plots.length === 0 && <option value="">Aucune parcelle</option>}
@@ -82,7 +92,7 @@ function Chat({ session }: { session: Session }) {
           </select>
         </div>
         <p className="small muted" style={{ marginTop: -6 }}>
-          Les réponses partent du dernier calcul de la parcelle. Aucun chiffre n&apos;est ajouté.
+          Les réponses utilisent les derniers résultats enregistrés pour cette parcelle.
         </p>
 
         <div className="chat" aria-live="polite">
@@ -99,13 +109,7 @@ function Chat({ session }: { session: Session }) {
               </div>
             ) : (
               <div key={m.id} className="bubble bot">
-                {m.answer?.darija && <p>{m.answer.darija}</p>}
-                {m.answer?.fr && <p>{m.answer.fr}</p>}
-                {m.answer?.ar && (
-                  <p className="ar" dir="rtl" lang="ar">
-                    {m.answer.ar}
-                  </p>
-                )}
+                {m.answer && <Reply result={m.answer} />}
               </div>
             ),
           )}
@@ -141,7 +145,7 @@ function Chat({ session }: { session: Session }) {
         >
           <input
             className="input"
-            placeholder="Votre question, en darija ou en français"
+            placeholder="Votre question en darija, français, arabe ou anglais"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             aria-label="Votre question"
@@ -152,5 +156,24 @@ function Chat({ session }: { session: Session }) {
         </form>
       </section>
     </main>
+  );
+}
+
+function Reply({ result }: { result: AskAnswer["answer"] }) {
+  const languages = ["darija", "fr", "ar", "en"] as const;
+  const paragraph = (lang: (typeof languages)[number]) => (
+    <p key={lang} className={lang === "ar" ? "ar" : undefined}
+       dir={lang === "ar" ? "rtl" : "ltr"} lang={lang === "darija" ? "ary-Latn" : lang}>
+      {result[lang]}
+    </p>
+  );
+  return (
+    <>
+      {paragraph(result.language)}
+      <details>
+        <summary className="small">Autres langues</summary>
+        {languages.filter((lang) => lang !== result.language).map(paragraph)}
+      </details>
+    </>
   );
 }

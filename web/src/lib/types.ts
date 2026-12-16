@@ -112,6 +112,14 @@ export interface Session {
 }
 
 export interface AskAnswer {
-  answer: { fr?: string; darija?: string; ar?: string; note?: string };
-  from_recommendation_id: number;
+  answer: {
+    language: "en" | "fr" | "ar" | "darija";
+    answer: string;
+    en: string;
+    fr: string;
+    darija: string;
+    ar: string;
+    note?: string;
+  };
+  from_recommendation_id: number | null;
 }

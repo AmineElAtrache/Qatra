@@ -18,7 +18,8 @@ from app.api.v1 import ask, jobs, recommendations, plots
 
 
 @pytest.fixture
-def setup(monkeypatch):
+def setup(monkeypatch, tmp_path):
+    monkeypatch.setattr(plots.settings, "last_stored_state_path", str(tmp_path / "snapshot.json"))
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
@@ -247,3 +248,60 @@ def test_satellite_analysis_preserves_missing_data_states(setup, monkeypatch, st
                            json={"start_date": "2026-11-01", "end_date": "2026-12-01"})
     assert response.status_code == 200
     assert response.json() == {**report, "plot_id": "MA-001"}
+
+
+def test_ask_reads_only_the_latest_saved_plot_analysis(setup, monkeypatch):
+    client, users, factory = setup
+    run = AsyncMock(side_effect=[
+        {"status": "complete", "temporal_comparison": {"ndvi_change": 0.23, "ndmi_change": -0.04}},
+        {"status": "no_data", "missing_data_reasons": ["no_valid_sentinel2_acquisitions"]},
+    ])
+    monkeypatch.setattr(plots.satellite_service, "build_satellite_analysis_report", run)
+    route = "/api/v1/plots/MA-001"
+    window = {"start_date": "2026-11-01", "end_date": "2026-12-01"}
+    body = {"question": "NDVI?", "language": "darija"}
+
+    # The plot can have satellite results before its first recommendation.
+    assert client.post(route + "/satellite-analysis", headers=headers(users[2]), json=window).status_code == 200
+    response = client.post(route + "/ask", headers=headers(users[0]), json=body).json()
+    assert response["from_recommendation_id"] is None
+    assert response["answer"]["language"] == "darija"
+    assert "0.23" in response["answer"]["answer"]
+    assert "-0.04" in response["answer"]["answer"]
+
+    with factory() as db:
+        plot = db.query(Plot).filter_by(public_id="MA-001").one()
+        db.add(Recommendation(plot_id=plot.id, engine_version="test", status="needs_check",
+                              payload={"plot_id": "MA-001", "status": "needs_check"}))
+        db.commit()
+    response = client.post(route + "/ask", headers=headers(users[0]), json=body).json()
+    assert response["from_recommendation_id"] is not None
+    assert "0.23" in response["answer"]["en"]
+    other = client.post("/api/v1/plots/PRIVATE/ask", headers=headers(users[1]), json=body).json()
+    assert "0.23" not in other["answer"]["en"]
+    assert run.await_count == 1
+
+    assert client.post(route + "/satellite-analysis", headers=headers(users[0]), json=window).status_code == 200
+    offline = asyncio.run(ask.ask_qatra("NDVI?"))
+    assert "0.23" not in offline["en"] and "No usable optical image" in offline["en"]
+    result = client.post(route + "/ask", headers=headers(users[0]), json=body).json()["answer"]
+    assert "0.23" not in result["en"] and "No usable optical image" in result["en"]
+    assert run.await_count == 2
+    with factory() as db:
+        assert "satellite_analysis" not in db.query(Recommendation).one().payload
+
+
+def test_new_geometry_invalidates_saved_comparison(setup, monkeypatch):
+    client, users, _ = setup
+    route = "/api/v1/plots/MA-001"
+    report = {"status": "complete", "temporal_comparison": {"ndvi_change": 0.34}}
+    monkeypatch.setattr(plots.satellite_service, "build_satellite_analysis_report", AsyncMock(return_value=report))
+    response = client.post(route + "/satellite-analysis", headers=headers(users[0]),
+                           json={"start_date": "2026-11-01", "end_date": "2026-12-01"})
+    assert response.status_code == 200
+    geometry = default_ma001_geojson()
+    for point in geometry["geometry"]["coordinates"][0]:
+        point[0] += 0.01
+    assert client.patch(route, headers=headers(users[0]), json={"geojson": geometry}).status_code == 200
+    result = client.post(route + "/ask", headers=headers(users[0]), json={"question": "NDVI?"}).json()
+    assert "0.34" not in result["answer"]["en"]

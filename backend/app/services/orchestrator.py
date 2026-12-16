@@ -91,7 +91,9 @@ async def run_recommendation(
         "engine_version": settings.engine_version,
         "weather_observed_at": weather.observed_at,
         "weather_quality": weather.quality,
+        "weather_reason": weather.reason,
         "satellite_quality": sat.quality,
+        "satellite_reason": sat.reason,
         "lat": lat,
         "lon": lon,
     }

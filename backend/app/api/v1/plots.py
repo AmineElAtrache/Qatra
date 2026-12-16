@@ -12,6 +12,7 @@ from app.core.database import get_db
 from app.core.config import settings
 from app.core.geo import coordinates_to_geojson, geojson_to_text, parse_plot_geom
 from app.domain.models import Farmer, Plot, Recommendation
+from app.services.explain import refresh_snapshot_analysis
 from app.services.satellite_service import InvalidGeoJSON, find_overlay_path, validate_polygon
 from app.services import satellite_service
 
@@ -146,6 +147,7 @@ def update_plot(
     if plot is None:
         raise HTTPException(status_code=404, detail="Plot not found")
     changes = body.model_dump(exclude_unset=True)
+    geometry_changed = False
     if "geojson" in changes or "coordinates" in changes:
         try:
             feature = _normalize_feature(body)
@@ -154,11 +156,17 @@ def update_plot(
             validate_polygon(feature)
         except (InvalidGeoJSON, ValueError, IndexError, TypeError) as exc:
             raise HTTPException(status_code=422, detail="A valid plot polygon is required") from exc
-        plot.geom = geojson_to_text(feature)
+        geometry = geojson_to_text(feature)
+        if geometry != plot.geom:
+            plot.geom = geometry
+            plot.satellite_analysis = None
+            geometry_changed = True
     for key, value in changes.items():
         if key not in {"geojson", "coordinates"}:
             setattr(plot, key, value)
     db.commit()
+    if geometry_changed:
+        refresh_snapshot_analysis(public_id, None)
     db.refresh(plot)
     return _plot_out(plot)
 
@@ -186,7 +194,14 @@ async def analyze_satellite(
         geojson=geojson,
         **body.model_dump(),
     )
-    return {**report, "plot_id": plot.public_id}
+    # A failed/partial analysis supersedes an older success. Never attach a
+    # result to a polygon that was edited while the provider was running.
+    summary = {key: report.get(key) for key in ("status", "temporal_comparison", "missing_data_reasons")}
+    if not query.filter(Plot.geom == plot.geom).update({Plot.satellite_analysis: summary}):
+        raise HTTPException(status_code=409, detail="Plot changed during analysis")
+    db.commit()
+    refresh_snapshot_analysis(public_id, summary)
+    return {**report, "plot_id": public_id}
 
 
 @router.get("/{public_id}/satellite-overlay")
