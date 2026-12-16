@@ -154,7 +154,10 @@ def update_plot(
             validate_polygon(feature)
         except (InvalidGeoJSON, ValueError, IndexError, TypeError) as exc:
             raise HTTPException(status_code=422, detail="A valid plot polygon is required") from exc
-        plot.geom = geojson_to_text(feature)
+        geometry = geojson_to_text(feature)
+        if geometry != plot.geom:
+            plot.geom = geometry
+            plot.satellite_analysis = None
     for key, value in changes.items():
         if key not in {"geojson", "coordinates"}:
             setattr(plot, key, value)
@@ -186,7 +189,13 @@ async def analyze_satellite(
         geojson=geojson,
         **body.model_dump(),
     )
-    return {**report, "plot_id": plot.public_id}
+    # A failed/partial analysis supersedes an older success. Never attach a
+    # result to a polygon that was edited while the provider was running.
+    summary = {key: report.get(key) for key in ("status", "temporal_comparison", "missing_data_reasons")}
+    if not query.filter(Plot.geom == plot.geom).update({Plot.satellite_analysis: summary}):
+        raise HTTPException(status_code=409, detail="Plot changed during analysis")
+    db.commit()
+    return {**report, "plot_id": public_id}
 
 
 @router.get("/{public_id}/satellite-overlay")
