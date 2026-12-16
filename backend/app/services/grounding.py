@@ -1,6 +1,7 @@
 """Translate recognized evidence only. Never interpolate provider or user prose."""
 
 import math
+from datetime import date
 from typing import Any
 
 from app.services.validator import MIN_VALID_PIXELS
@@ -190,3 +191,65 @@ def absent_metrics(data: dict, language: str) -> list[str]:
     if "satellite_analysis" not in data:
         fields["ndvi"] = "ndvi"
     return [_REASONS[key][language] for field, key in fields.items() if field not in data]
+
+
+_CHANGE = {
+    "up": localized("increased", "en hausse", "ارتفع", "tla3"),
+    "down": localized("decreased", "en baisse", "انخفض", "hbet"),
+    "same": localized("unchanged", "stable", "لم يتغير", "ma tbeddelch"),
+    "missing": localized("no usable change recorded", "aucune variation exploitable enregistrée",
+                         "لا يوجد تغير مسجل صالح للمقارنة", "ma kaynch far9 msjjel sal7"),
+}
+_OBSERVATION = localized("Stored reading", "Valeur enregistrée", "القيمة المسجلة", "L9ima li tsjjlat")
+
+
+def _comparison(report: dict) -> tuple[dict, str]:
+    """Accept only stored temporal results, independent of spatial overlay availability."""
+    comparison = report.get("temporal_comparison")
+    if not isinstance(comparison, dict) or report.get("status") not in (None, "complete", "partial"):
+        return {}, ""
+    if comparison.get("quality", "compatible") != "compatible" or _image_gaps(comparison):
+        return {}, ""
+    if comparison.get("earlier_scene_id") and comparison["earlier_scene_id"] == comparison.get("later_scene_id"):
+        return {}, ""
+    earlier, later = comparison.get("earlier_observed_at"), comparison.get("later_observed_at")
+    if earlier is None and later is None:
+        return comparison, ""
+    try:
+        start, end = date.fromisoformat(earlier), date.fromisoformat(later)
+    except (ValueError, TypeError):
+        return {}, ""
+    if start >= end:
+        return {}, ""
+    return comparison, f"{earlier} → {later}"
+
+
+def satellite_text(data: dict, language: str) -> str:
+    """A single recommendation can show a reading but can never establish a trend."""
+    report = data.get("satellite_analysis", data)
+    if not isinstance(report, dict):
+        report = {}
+    gaps = _image_gaps(report)
+    comparison, period = _comparison(report) if not gaps else ({}, "")
+    parts = [_REASONS[key][language] for key in gaps]
+    changes = []
+    absent = []
+    for index in ("ndvi", "ndmi"):
+        value = comparison.get(f"{index}_change")
+        if valid_number(value) and -2 <= value <= 2:
+            direction = "up" if value > 0 else "down" if value < 0 else "same"
+            changes.append(f"{index.upper()} {_CHANGE[direction][language]} ({value}).")
+        else:
+            absent.append(index.upper())
+
+    # Do not fill a failed analysis with values from another observation.
+    if report is data and "temporal_comparison" not in data and set(gaps) <= {"ndvi", "ndmi"}:
+        for index, value in (("ndvi", data.get("ndvi")), ("ndmi", data.get("ndmi", data.get("ndwi")))):
+            if index not in gaps and valid_number(value) and -1 <= value <= 1:
+                parts.append(f"{_OBSERVATION[language]} ({index.upper()}) {value}.")
+    if period and changes:
+        parts.append(period + ".")
+    parts.extend(changes)
+    if absent:
+        parts.append(f"{' / '.join(absent)} — {_CHANGE['missing'][language]}.")
+    return " ".join(parts)
