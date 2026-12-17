@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CircleAlert, LoaderCircle, Sprout, Users } from "lucide-react";
+import { ArrowRight, CircleAlert, Eye, EyeOff, LoaderCircle, Sprout, Users } from "lucide-react";
+import Orchard from "./Orchard";
 import Logo from "./Logo";
 import { login, register } from "@/lib/api";
 import { useSession } from "@/lib/session";
@@ -12,7 +13,8 @@ import type { Session } from "@/lib/types";
 export default function AuthScreen({ initialMode = "login" }: { initialMode?: "login" | "register" }) {
   const { session, ready, signIn } = useSession();
   const router = useRouter();
-  const [mode, setMode] = useState<"login" | "register">(initialMode);
+  const mode = initialMode;
+  const [visible, setVisible] = useState(false);
   const [role, setRole] = useState<Session["role"]>("farmer");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -40,42 +42,22 @@ export default function AuthScreen({ initialMode = "login" }: { initialMode?: "l
   }
 
   return (
-    <div className="auth">
-      <section className="auth-art">
-        <div className="logo" style={{ position: "absolute", top: 24, left: 24, color: "#fff" }}>
-          <Logo size={26} />
-          Qatra
+    <main className="auth">
+      <div className="auth-art">
+        <Link className="logo" href="/" aria-label="Qatra, accueil"><Logo size={32} />Qatra</Link>
+        <div className="auth-landscape">
+          <p>L’eau juste,<br /><strong>parcelle par parcelle.</strong></p>
+          <Orchard />
         </div>
-        <div className="auth-sample num" aria-hidden="true">
-          <p style={{ margin: 0 }}>Besoin d&apos;un oranger, jour d&apos;exemple</p>
-          <div className="big">
-            3,15<small>mm</small>
-          </div>
-          <p style={{ margin: 0 }}>ETc = Kc 0,75 × ET0 4,2 mm</p>
-        </div>
-        <h1>L&apos;eau juste, parcelle par parcelle.</h1>
-        <p>
-          Chaque jour, le besoin en eau de vos agrumes, calculé avec la méthode FAO-56 et expliqué en darija, en
-          français et en arabe.
-        </p>
-      </section>
-
+      </div>
       <section className="auth-form">
         <div>
-          <h2>{mode === "login" ? "Se connecter" : "Créer un compte"}</h2>
+          <h1>{mode === "login" ? "Se connecter" : "Créer un compte"}</h1>
           <p className="muted small" style={{ margin: "0 0 20px" }}>
             {mode === "login" ? "Pas encore de compte ? " : "Déjà inscrit ? "}
-            <button
-              type="button"
-              className="btn-link"
-              onClick={() => {
-                setMode(mode === "login" ? "register" : "login");
-                setError(null);
-              }}
-              style={{ border: 0, background: "none", padding: 0, color: "var(--water)", fontWeight: 600, cursor: "pointer" }}
-            >
+            <Link href={mode === "login" ? "/register" : "/login"}>
               {mode === "login" ? "Créer un compte" : "Se connecter"}
-            </button>
+            </Link>
           </p>
 
           <form onSubmit={submit}>
@@ -112,16 +94,23 @@ export default function AuthScreen({ initialMode = "login" }: { initialMode?: "l
             </div>
             <div className="field">
               <label htmlFor="password">Mot de passe</label>
+              <div className="password-field">
               <input
                 id="password"
                 className="input"
-                type="password"
+                type={visible ? "text" : "password"}
                 required
                 minLength={mode === "register" ? 6 : undefined}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete={mode === "login" ? "current-password" : "new-password"}
               />
+                <button type="button" onClick={() => setVisible(!visible)}
+                  aria-label={visible ? "Masquer le mot de passe" : "Afficher le mot de passe"}>
+                  {visible ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+              {mode === "register" && <small className="muted">6 caractères minimum</small>}
             </div>
 
             {error && (
@@ -133,19 +122,21 @@ export default function AuthScreen({ initialMode = "login" }: { initialMode?: "l
 
             <button className="btn btn-primary" type="submit" disabled={busy} style={{ width: "100%" }}>
               {busy && <LoaderCircle className="spin" size={18} />}
-              {mode === "login" ? "Se connecter" : "Créer mon compte"}
+              {mode === "login" ? "Se connecter" : "Créer mon compte"} {!busy && <ArrowRight size={17} />}
             </button>
           </form>
 
-          <p className="muted small" style={{ marginTop: 24 }}>
-            Comptes de démonstration : <strong>farmer@example.com</strong> (agriculteur) et{" "}
-            <strong>advisor@example.com</strong> (conseiller), mot de passe <strong>demo-demo</strong>.{" "}
-            <Link href="/demo" style={{ color: "var(--water)", fontWeight: 600 }}>
-              Voir l&apos;exemple MA-001 sans compte
-            </Link>
-          </p>
+          <div className="auth-demo small">
+            <Link href="/demo">Explorer la démo sans compte <ArrowRight size={15} /></Link>
+            <details>
+              <summary>Comptes de démonstration</summary>
+              Agriculteur · farmer@example.com<br />
+              Conseiller · advisor@example.com<br />
+              Mot de passe · demo-demo
+            </details>
+          </div>
         </div>
       </section>
-    </div>
+    </main>
   );
 }
