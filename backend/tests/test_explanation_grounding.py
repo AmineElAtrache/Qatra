@@ -11,11 +11,66 @@ from app.services import explain
 @pytest.fixture(autouse=True)
 def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(explain.settings, "last_stored_state_path", str(tmp_path / "state.json"))
+    monkeypatch.setattr(explain.settings, "grok_api", "")
+    monkeypatch.setattr(explain.settings, "llm_config", "")
     monkeypatch.setattr(explain, "ollama_available", AsyncMock(return_value=False))
 
 
 def ask(question, state=None, language=None):
     return asyncio.run(explain.ask_qatra(question, state, language))
+
+
+@pytest.mark.parametrize("question, language, opening", [
+    (" Hi! ", "en", "Hi!"),
+    ("Bonjour, Qatra !", "fr", "Bonjour"),
+    ("السلام عليكم", "ar", "مرحب"),
+    ("Salam 3likom", "darija", "Salam"),
+])
+def test_greetings_are_consistent_and_independent_of_plot_data(monkeypatch, question, language, opening):
+    rephrase = AsyncMock(return_value="Spraying is blocked because the satellite was unavailable.")
+    monkeypatch.setattr(explain, "_llm_rephrase", rephrase)
+    stale = {"status": "needs_check", "satellite_reason": "earth_engine_authentication_failed",
+             "ndvi": None, "spray_blocked": True}
+    result = ask(question, stale)
+    assert result == ask(question, {}) == ask(question, {"status": "show_dose", "display_dose": 7.5})
+    assert result["language"] == language
+    assert result["answer"] == result[language]
+    assert result["answer"].startswith(opening)
+    assert ask(question, stale, "fr")["answer"] == result["fr"]
+    rephrase.assert_not_awaited()
+
+
+def test_greeting_with_a_question_uses_stored_evidence_without_inventing_causes(monkeypatch):
+    rephrase = AsyncMock(return_value="Spraying is blocked because the satellite was unavailable.")
+    monkeypatch.setattr(explain, "_llm_rephrase", rephrase)
+    stale = {"status": "needs_check", "satellite_reason": "earth_engine_authentication_failed",
+             "ndvi": None, "spray_blocked": True}
+    for question in ("Hi, what is missing?", "How much water?", "Summary?"):
+        text = ask(question, stale)["answer"]
+        assert "satellite service was unavailable" in text
+        assert "because" not in text
+    assert ask("Can I spray?", stale)["answer"] == "Spraying is blocked according to the stored recommendation."
+    result = ask("Hi, what is the NDVI?", {"ndvi": 0.32, "ndwi": -0.12})
+    assert "0.32" in result["answer"] and "-0.12" in result["answer"]
+    rephrase.assert_not_awaited()
+
+
+def test_stored_wind_reason_is_separate_from_satellite_availability():
+    state = {"spray_blocked": True, "reasons": ["wind_blocks_spray", "missing_ndvi"]}
+    result = ask("Est-ce que je peux traiter ?", state)
+    assert "à cause du vent" in result["answer"]
+    assert "because of wind" in result["en"]
+    assert "بسبب الرياح" in result["ar"]
+    assert "bsbab rri7" in result["darija"]
+    assert all("NDVI" not in result[lang] for lang in explain.LANGUAGES)
+
+
+def test_missing_data_question_does_not_imply_a_failure_after_refresh():
+    state = {"status": "show_dose", "display_dose": 0, "ndvi": 0.2, "ndwi": -0.1,
+             "effective_rain_mm": 0, "etc_mm": 0}
+    result = ask("Quelles données manquent ?", state)
+    assert "aucune donnée manquante" in result["answer"]
+    assert "no missing inputs" in result["en"]
 
 
 @pytest.mark.parametrize("question, language, up, down", [
