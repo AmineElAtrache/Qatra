@@ -127,7 +127,7 @@ async def ask_qatra(
     question: str,
     last_payload: dict[str, Any] | None = None,
     language: str | None = None,
-    *, intent: Intent | None = None,
+    *, intent: Intent | None = None, context: dict | None = None,
 ) -> dict[str, str]:
     """Unified Ask handler for app and messaging webhooks."""
     introduction = IntentRouter.detect_introduction(question)
@@ -164,18 +164,19 @@ async def ask_qatra(
     # Spray restrictions are separate from irrigation. They never enter the
     # model prompt and cannot be changed by an irrigation explanation.
     fields = _irrigation_fields(payload, language) if topic == "irrigation" else {}
-    return await _reply(question, language, texts, fields=fields)
+    return await _reply(question, language, texts, fields=fields, context=context)
 
 
 async def _reply(
     question: str, language: str, texts: dict[str, str], *, conversation: bool = False,
     fields: dict[str, str] | None = None,
+    context: dict | None = None,
 ) -> dict[str, str]:
     source = "template"
     provider = settings.llm_config.strip().lower()
     if provider and (conversation or fields):
         evidence = " ".join(fields) if fields else texts[language]
-        answer = await _llm_rephrase(question, language, evidence, conversation=conversation)
+        answer = await _llm_rephrase(question, language, evidence, conversation=conversation, context=context)
         if answer and _valid_draft(answer, fields or {}):
             answer = re.sub(r"(?<=\w)(?=\[)|(?<=\])(?=\w)", " ", answer)
             for tag, value in (fields or {}).items():

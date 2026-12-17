@@ -94,10 +94,9 @@ async def ask(
     turns = _turns(db, farmer.id, plot.id)
     previous_id = None
     if body.use_context:
-        rows = turns.with_entities(AskTurn.id, AskTurn.question, AskTurn.topic, AskTurn.language)
-        for row in rows.order_by(AskTurn.id):
+        for row in turns.order_by(AskTurn.id):
             previous_id = row.id
-            session.remember(row.question, Intent(row.topic) if row.topic else None, row.language)
+            session.remember(row.question, Intent(row.topic) if row.topic else None, row.language, row.answer)
     result = await session.ask(
         body.question, language=body.language, payload=payload,
         recommendation_id=last.id if last else None,

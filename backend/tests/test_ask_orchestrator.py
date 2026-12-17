@@ -1,13 +1,19 @@
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 from app.services.ask import orchestrator
 from app.services import explain
 
 
-def test_followup_reads_fresh_evidence_and_never_sends_history(monkeypatch):
+def chat(text):
+    return json.dumps({"intent": "chat", "language": "en", "en": text, "fr": "Bonjour !",
+                       "ar": "مرحبا", "darija": "Salam!"})
+
+
+def test_followup_sends_topic_history_without_stored_readings(monkeypatch):
     monkeypatch.setattr(explain.settings, "llm_config", "gemini")
-    model = AsyncMock(return_value="How can I help?")
+    model = AsyncMock(return_value=chat("How can I help?"))
     monkeypatch.setattr(explain, "_llm_rephrase", model)
     session = orchestrator.AskOrchestrator("A", 7)
     first = asyncio.run(session.ask("NDVI?", payload={"ndvi": 0.26}))
@@ -17,6 +23,7 @@ def test_followup_reads_fresh_evidence_and_never_sends_history(monkeypatch):
     result = asyncio.run(session.ask("can u help me ?"))
     assert result.source == "gemini"
     assert model.await_args.args[0] == "can u help me ?"
+    assert "NDVI?" in str(model.await_args.kwargs["context"])
     assert "0.26" not in str(model.await_args) and "0.54" not in str(model.await_args)
 
 
@@ -52,9 +59,9 @@ def test_darija_watering_respects_stored_decision(monkeypatch):
     assert "Ma kaynach doza" in reply.answer and "2.35" not in reply.answer
 
 
-def test_local_memory_survives_small_talk_without_sending_history(monkeypatch):
+def test_offline_memory_survives_small_talk_when_provider_unavailable(monkeypatch):
     monkeypatch.setattr(explain.settings, "llm_config", "gemini")
-    model = AsyncMock(return_value="How can I help?")
+    model = AsyncMock(return_value=None)
     monkeypatch.setattr(explain, "_llm_rephrase", model)
     session = orchestrator.AskOrchestrator("A", 7)
 
@@ -63,18 +70,47 @@ def test_local_memory_survives_small_talk_without_sending_history(monkeypatch):
 
     ask("Hi, my name is Zakaria")
     ask("NDVI?")
-    assert "Zakaria" in ask("Can you help me?").answer
+    assert ask("Can you help me?").source == "fallback"
     for question, language in [("What's my name?", "en"), ("Comment je m’appelle ?", "fr"),
                                ("ما اسمي؟", "ar"), ("Chno smiti?", "darija")]:
         reply = ask(question)
         assert reply.language == language and "Zakaria" in reply.answer
     assert "0.38" in ask("Pourquoi ?").answer
-    model.assert_awaited_once()
-    assert "Zakaria" not in str(model.await_args) and "NDVI" not in str(model.await_args)
+    assert "Zakaria" not in str(model.await_args_list) and "NDVI" in str(model.await_args)
     ask("Je m'appelle Leila")
     assert "Leila" in ask("What is my name?").answer
     session.clear_context()
     assert "Leila" not in ask("What is my name?").answer
+
+
+def test_dialogue_resolves_indirect_reference_with_fresh_evidence(monkeypatch):
+    monkeypatch.setattr(explain.settings, "llm_config", "gemini")
+    model = AsyncMock(side_effect=[
+        chat("We talked about satellite readings, [NAME]."),
+        '{"intent":"satellite","language":"en","answer":"NDVI 0.99"}',
+    ])
+    monkeypatch.setattr(explain, "_llm_rephrase", model)
+    session = orchestrator.AskOrchestrator("A", 7)
+    asyncio.run(session.ask("My name is Lina"))
+    asyncio.run(session.ask("NDVI 0.88?", payload={"ndvi": 0.26}))
+    reply = asyncio.run(session.ask("Where did we leave off?"))
+    assert reply.source == "gemini" and "Lina" in reply.answer
+    result = asyncio.run(session.ask("Check that again", payload={"ndvi": 0.54}))
+    assert "0.54" in result.answer and "0.99" not in result.answer
+    prompt = str(model.await_args.kwargs["context"])
+    assert "We talked about satellite readings" in prompt
+    assert all(value not in prompt for value in ("Lina", "0.26", "0.54", "0.88"))
+
+
+def test_bad_translation_rejects_entire_dialogue(monkeypatch):
+    monkeypatch.setattr(explain.settings, "llm_config", "gemini")
+    model = AsyncMock(return_value=chat("Your name is [NAME].").replace("Bonjour !", "Dose 99 mm"))
+    monkeypatch.setattr(explain, "_llm_rephrase", model)
+    session = orchestrator.AskOrchestrator("A", 7)
+    asyncio.run(session.ask("My name is Lina"))
+    reply = asyncio.run(session.ask("What is my name?"))
+    assert reply.source == "fallback" and "Lina" in reply.answer
+    assert "99" not in str(reply.raw_response)
 
 
 def test_batch_is_bounded_and_does_not_mutate_session(monkeypatch):

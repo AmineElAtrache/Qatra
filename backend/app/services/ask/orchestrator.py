@@ -1,12 +1,14 @@
 """Coordinate one authorized plot session without replaying transcripts or stale measurements."""
 
 import asyncio
+from collections import deque
 from typing import Any
 
 from agent_ai_ask.core.models import AskResult, Intent
 from agent_ai_ask.core.routing import IntentRouter
 
 from app.services import explain
+from app.services.ask.dialogue import WINDOW, decode, exchange, redact
 from app.services.ask.memory import recall
 
 _FOLLOW_UP = {"why", "tell me more", "explain", "pourquoi", "explique", "explique-moi",
@@ -31,12 +33,14 @@ class AskOrchestrator:
         self.turns = 0
         self.name: str | None = None
         self.questions: list[str] = []
+        self.history = deque(maxlen=WINDOW)
 
-    def remember(self, question: str, topic: Intent | None, language: str) -> None:
+    def remember(self, question: str, topic: Intent | None, language: str, answer: dict) -> None:
         intro = IntentRouter.detect_introduction(IntentRouter.clean_question(question))
         if intro:
             self.name = intro[1]
         self.questions.append(question)
+        self.history.append(exchange(question, topic, answer, self.name))
         if topic not in (None, Intent.GREETING, Intent.INTRODUCTION, Intent.CONVERSATION):
             self.last_topic = topic
         self.last_language = language
@@ -57,17 +61,37 @@ class AskOrchestrator:
         if question.casefold().strip(" !?.،,؟") in {"ndvi", "ndmi", "ndwi"}:
             lang = lang or self.last_language
 
-        reply = recall(question, lang, self.name, self.questions)
+        provider = explain.settings.llm_config.strip().lower()
+        context = {"name_available": bool(self.name), "recent_turns": list(self.history),
+                   "last_plot_topic": self.last_topic}
+        reply = recall(question, lang, self.name, self.questions) if not self.history else None
+        if self.history and topic in (Intent.CONVERSATION, Intent.GREETING):
+            detected = IntentRouter.detect_language(question, lang)
+            decision = None
+            if provider:
+                raw = await explain._llm_rephrase(
+                    redact(question, self.name), detected, "", conversation=True, context=context,
+                )
+                decision = decode(raw, self.name, lang, provider)
+            if isinstance(decision, tuple):
+                topic, lang = decision
+            elif decision:
+                reply = decision
+            else:
+                # Keep offline recall available without a second ungrounded model call.
+                reply = recall(question, lang, self.name, self.questions)
+                if reply is None:
+                    texts = explain._GREETING if topic == Intent.GREETING else explain._HELP
+                    reply = {**texts, "language": detected, "answer": texts[detected], "note": "Conversation"}
+                reply["source"] = "fallback" if provider else "template"
         if reply is None:
-            # Do not forward names, history or old measurements to the model.
-            reply = await explain.ask_qatra(question, last_payload=payload or {}, language=lang, intent=topic)
-            if self.name and topic in (Intent.GREETING, Intent.CONVERSATION):
-                for code in ("en", "fr", "darija", "ar"):
-                    reply[code] = f"{self.name}، {reply[code]}" if code == "ar" else f"{self.name}, {reply[code]}"
-                reply["answer"] = reply[reply["language"]]
-        else:
-            topic = None
-        self.remember(original, topic, reply["language"])
+            drafting = bool(self.history) and topic == Intent.IRRIGATION
+            reply = await explain.ask_qatra(
+                redact(question, self.name) if drafting else question,
+                last_payload=payload or {}, language=lang, intent=topic,
+                context=context if drafting else None,
+            )
+        self.remember(original, topic, reply["language"], reply)
         return AskResult(
             answer=reply["answer"], language=reply["language"], source=reply["source"],
             note=reply["note"], from_recommendation_id=recommendation_id, raw_response=reply,
