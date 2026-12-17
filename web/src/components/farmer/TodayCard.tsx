@@ -29,11 +29,23 @@ import {
 import type { Recommendation } from "@/lib/types";
 
 /** Result card. Every number shown here comes from the recommendation JSON. */
-export default function TodayCard({ rec, sample = false }: { rec: Recommendation; sample?: boolean }) {
+export default function TodayCard({
+  rec,
+  sample = false,
+  computedAt,
+}: {
+  rec: Recommendation;
+  sample?: boolean;
+  /** When the result was stored (history row). Shown so an old result is never read as today's. */
+  computedAt?: string | null;
+}) {
   const dose = rec.status === "show_dose" ? (rec.display_dose ?? rec.gross_irrigation_mm ?? null) : null;
   const reasons = rec.reasons ?? [];
   const blocking = reasons.filter((r) => BLOCKING.has(r));
   const info = reasons.filter((r) => !BLOCKING.has(r) && r !== "ok");
+  // Never invent a cause: if the API sent no blocking reason, say so plainly.
+  const hiddenBecause = blocking.length ? blocking : ["reason_not_given"];
+  const computedAge = daysSince(computedAt);
   const satAge = daysSince(rec.ndvi_observed_at);
   const risk = rec.fungal_risk ?? rec.disease_risk ?? null;
   const why = (rec.fungal_factors ?? []).map((f) => FUNGAL_FACTOR_LABEL[f] ?? f);
@@ -44,12 +56,20 @@ export default function TodayCard({ rec, sample = false }: { rec: Recommendation
   return (
     <section className="panel" aria-labelledby="today-title">
       <div className="today-head">
-        <h2 id="today-title">Aujourd&apos;hui sur {rec.plot_id}</h2>
+        <h2 id="today-title">{sample ? `Exemple sur ${rec.plot_id}` : `Résultat pour ${rec.plot_id}`}</h2>
         <div className="chips">
           {sample && <span className="badge sample">Exemple du contrat</span>}
           <StatusBadge status={rec.status} />
         </div>
       </div>
+
+      {computedAt && (
+        <p className="small muted today-computed">
+          <CalendarClock size={14} />
+          Calculé le {fmtDateTime(computedAt)}
+          {computedAge !== null && computedAge >= 1 ? ` (il y a ${computedAge} j : relancez le calcul pour aujourd'hui)` : ""}
+        </p>
+      )}
 
       {dose !== null ? (
         <div className="dose">
@@ -70,7 +90,7 @@ export default function TodayCard({ rec, sample = false }: { rec: Recommendation
             La dose précise n&apos;est pas affichée tant que ces points ne sont pas confirmés.
           </p>
           <ul className="checklist">
-            {(blocking.length ? blocking : ["missing_weather"]).map((r) => (
+            {hiddenBecause.map((r) => (
               <li key={r}>
                 <CircleX size={17} color="var(--amber)" /> {reasonLabel(r)}
               </li>
@@ -78,7 +98,8 @@ export default function TodayCard({ rec, sample = false }: { rec: Recommendation
           </ul>
           {rec.etc_mm != null && (
             <p className="small muted" style={{ margin: "12px 0 0" }}>
-              Consommation estimée de la culture : <strong className="num">{fmtMm(rec.etc_mm)} mm</strong> (ETc).
+              Consommation estimée de la culture : <strong className="num">{fmtMm(rec.etc_mm)} mm/j</strong> (ETc).
+              Ce n&apos;est pas une dose à apporter.
             </p>
           )}
         </div>
@@ -188,19 +209,19 @@ function Ledger({ rec }: { rec: Recommendation }) {
       <dl className="ledger-legend">
         <div>
           <dt>Besoin ETc</dt>
-          <dd className="num">{fmtMm(etc)} mm</dd>
+          <dd className="num">{fmtMm(etc)} mm/j</dd>
         </div>
         <div>
           <dt>
             <span className="swatch" style={{ background: "var(--water)" }} /> Pluie utile
           </dt>
-          <dd className="num">{fmtMm(rec.effective_rain_mm)} mm</dd>
+          <dd className="num">{rec.effective_rain_mm == null ? "inconnue" : `${fmtMm(rec.effective_rain_mm)} mm`}</dd>
         </div>
         <div>
           <dt>
             <span className="swatch" style={{ background: "var(--drop)" }} /> Irrigation
           </dt>
-          <dd className="num">{fmtMm(rec.gross_irrigation_mm)} mm brut</dd>
+          <dd className="num">{fmtMm(rec.display_dose ?? rec.gross_irrigation_mm)} mm brut</dd>
         </div>
       </dl>
       <p className="small muted num" style={{ margin: "10px 0 0" }}>

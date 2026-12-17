@@ -8,20 +8,31 @@ import {
   LoaderCircle,
   PenLine,
   RefreshCw,
+  Settings2,
   Sprout,
+  TriangleAlert,
   Undo2,
   X,
 } from "lucide-react";
 import RequireRole from "@/components/ui/RequireRole";
 import StatusBadge from "@/components/ui/StatusBadge";
 import TodayCard from "@/components/farmer/TodayCard";
-import PlotForm from "@/components/farmer/PlotForm";
-import { ApiError, createPlot, getSatelliteOverlay, listPlots, listRecommendations, pingNotifications, runRecommendation } from "@/lib/api";
+import PlotForm, { type PlotFormValues } from "@/components/farmer/PlotForm";
+import {
+  ApiError,
+  createPlot,
+  getSatelliteOverlay,
+  listPlots,
+  listRecommendations,
+  pingNotifications,
+  runRecommendation,
+  updatePlot,
+} from "@/lib/api";
 import { closeRing, ringAreaHa, ringFromFeature } from "@/lib/geo";
-import { fmtDate, fmtMm, methodLabel, stageLabel } from "@/lib/labels";
+import { fmtDate, fmtDateTime, fmtMm, methodLabel, stageLabel } from "@/lib/labels";
 import { nextPlotId, withoutDemoPlot } from "@/lib/sample";
 import { loadRings, saveRing, useSession } from "@/lib/session";
-import type { Plot, Recommendation, Session } from "@/lib/types";
+import type { Plot, PlotUpdate, Recommendation, Session } from "@/lib/types";
 
 const PlotMap = dynamic(() => import("@/components/map/PlotMap"), {
   ssr: false,
@@ -57,6 +68,11 @@ function Workspace({ session }: { session: Session }) {
   const [formRing, setFormRing] = useState<number[][] | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Parcel edit: which plot, an optional new outline, and plots edited since their last result.
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editRing, setEditRing] = useState<number[][] | null>(null);
+  const [editedSinceRun, setEditedSinceRun] = useState<Record<string, string>>({});
 
   const handleError = useCallback(
     (e: unknown, set: (m: string) => void) => {
@@ -107,6 +123,17 @@ function Workspace({ session }: { session: Session }) {
   const current = plots.find((p) => p.public_id === selected) ?? null;
   const rows = selected ? history[selected] ?? [] : [];
   const latest = rows[0]?.payload ?? null;
+  const editingPlot = plots.find((p) => p.public_id === editing) ?? null;
+
+  // The latest result was computed with other inputs than the plot has now.
+  const resultOutdated = Boolean(
+    current &&
+      latest &&
+      (editedSinceRun[current.public_id] ||
+        (latest.stage != null && latest.stage !== current.stage) ||
+        (latest.irrigation_method != null && latest.irrigation_method !== current.irrigation_method) ||
+        (latest.area_ha != null && Math.abs(latest.area_ha - current.area_ha) > 0.005)),
+  );
 
   useEffect(() => {
     let active = true;
@@ -132,7 +159,7 @@ function Workspace({ session }: { session: Session }) {
   }, [rows[0]?.id, selected, session.token, signOut]);
 
   async function run() {
-    if (!current) return;
+    if (!current || running) return;
     setRunning(true);
     setError(null);
     try {
@@ -144,6 +171,7 @@ function Workspace({ session }: { session: Session }) {
         payload: out.recommendation,
       };
       setHistory((h) => ({ ...h, [current.public_id]: [row, ...(h[current.public_id] ?? [])] }));
+      setEditedSinceRun(({ [current.public_id]: _done, ...rest }) => rest);
       pingNotifications(); // a status change may have sent a notification
     } catch (e) {
       handleError(e, setError);
@@ -154,7 +182,12 @@ function Workspace({ session }: { session: Session }) {
 
   function finishDrawing() {
     if (draft.length < 3) return;
-    setFormRing(closeRing(draft));
+    if (editing) {
+      setEditRing(closeRing(draft));
+      setDraft([]);
+    } else {
+      setFormRing(closeRing(draft));
+    }
     setDrawing(false);
     setFormError(null);
   }
@@ -162,7 +195,64 @@ function Workspace({ session }: { session: Session }) {
   function cancelDrawing() {
     setDrawing(false);
     setDraft([]);
-    setFormRing(null);
+    if (!editing) setFormRing(null);
+  }
+
+  function startEdit() {
+    if (!current || drawing || formRing) return;
+    setEditing(current.public_id);
+    setEditRing(null);
+    setFormError(null);
+  }
+
+  function closeEdit() {
+    setEditing(null);
+    setEditRing(null);
+    setDrawing(false);
+    setDraft([]);
+    setFormError(null);
+  }
+
+  async function saveEdit(values: PlotFormValues) {
+    if (!editingPlot || saving) return;
+    const body: PlotUpdate = {};
+    if (values.stage !== editingPlot.stage) body.stage = values.stage;
+    if (values.irrigation_method !== editingPlot.irrigation_method) body.irrigation_method = values.irrigation_method;
+    if ((values.last_irrigation_on ?? null) !== (editingPlot.last_irrigation_on ?? null)) {
+      body.last_irrigation_on = values.last_irrigation_on ?? null;
+    }
+    if (editRing) {
+      body.coordinates = [editRing];
+      body.area_ha = values.area_ha;
+    }
+    if (Object.keys(body).length === 0) {
+      closeEdit();
+      return;
+    }
+    setSaving(true);
+    setFormError(null);
+    try {
+      const updated = await updatePlot(session.token, editingPlot.public_id, body);
+      setPlots((list) => list.map((p) => (p.public_id === updated.public_id ? updated : p)));
+      if (editRing) {
+        saveRing(updated.public_id, editRing);
+        setRings((r) => ({ ...r, [updated.public_id]: editRing }));
+        setSatelliteOverlay(null); // the old overlay belongs to the old outline
+      }
+      setEditedSinceRun((m) => ({ ...m, [updated.public_id]: new Date().toISOString() }));
+      setSelected(updated.public_id);
+      closeEdit();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) {
+        setFormError("Parcelle introuvable : elle a peut-être été supprimée. Rechargez la page.");
+      } else if (e instanceof ApiError && e.status === 422) {
+        setFormError(`Modification refusée : ${e.message}`);
+      } else {
+        handleError(e, setFormError);
+      }
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function save(body: Parameters<typeof createPlot>[1]) {
@@ -194,9 +284,9 @@ function Workspace({ session }: { session: Session }) {
             <PlotMap
               plots={mapPlots}
               selected={selected}
-              onSelect={(id) => !drawing && setSelected(id)}
+              onSelect={(id) => !drawing && !editing && setSelected(id)}
               drawing={drawing}
-              draft={formRing ? formRing.slice(0, -1) : draft}
+              draft={formRing ? formRing.slice(0, -1) : editRing && !drawing ? editRing.slice(0, -1) : draft}
               onAddPoint={(p) => setDraft((d) => [...d, p])}
             />
             <div className="map-toolbar">
@@ -220,9 +310,15 @@ function Workspace({ session }: { session: Session }) {
               ) : (
                 <>
                   <span className="hint">
-                    {formRing ? "Complétez le formulaire pour enregistrer." : "Zoomez sur votre verger puis dessinez son contour."}
+                    {formRing
+                      ? "Complétez le formulaire pour enregistrer."
+                      : editing
+                        ? editRing
+                          ? "Nouveau contour prêt : enregistrez les modifications."
+                          : "Modifiez les champs, ou redessinez le contour."
+                        : "Zoomez sur votre verger puis dessinez son contour."}
                   </span>
-                  {!formRing && (
+                  {!formRing && !editing && (
                     <button className="btn btn-primary btn-sm" onClick={() => setDrawing(true)}>
                       <PenLine size={15} /> Dessiner une parcelle
                     </button>
@@ -234,7 +330,23 @@ function Workspace({ session }: { session: Session }) {
         </div>
 
         <div>
-          {formRing ? (
+          {editingPlot ? (
+            <PlotForm
+              key={editingPlot.public_id}
+              areaHa={editRing ? ringAreaHa(editRing) : editingPlot.area_ha}
+              suggestedId={editingPlot.public_id}
+              busy={saving}
+              error={formError}
+              onCancel={closeEdit}
+              onSubmit={saveEdit}
+              initial={editingPlot}
+              outlineChanged={Boolean(editRing)}
+              onRedraw={() => {
+                setDraft([]);
+                setDrawing(true);
+              }}
+            />
+          ) : formRing ? (
             <PlotForm
               areaHa={ringAreaHa(formRing)}
               suggestedId={suggestedId}
@@ -301,15 +413,31 @@ function Workspace({ session }: { session: Session }) {
                         {rows[0] ? `Dernier calcul ${fmtDate(rows[0].created_at)}` : "Jamais calculée"}
                       </span>
                     </span>
-                    <button className="btn btn-drop" onClick={run} disabled={running}>
+                    <button className="btn" onClick={startEdit} disabled={running || drawing}>
+                      <Settings2 size={17} /> Modifier
+                    </button>
+                    <button className="btn btn-drop" onClick={run} disabled={running} aria-busy={running}>
                       {running ? <LoaderCircle className="spin" size={17} /> : <RefreshCw size={17} />}
-                      Calculer aujourd&apos;hui
+                      {running ? "Calcul en cours…" : resultOutdated ? "Recalculer" : "Calculer aujourd'hui"}
                     </button>
                   </div>
 
+                  {latest && resultOutdated && (
+                    <div className="notice" role="status" style={{ marginTop: 14, alignItems: "center", flexWrap: "wrap" }}>
+                      <TriangleAlert size={18} />
+                      <span style={{ flex: 1, minWidth: 200 }}>
+                        Parcelle modifiée après ce calcul du {fmtDate(rows[0].created_at)}. Ce résultat utilise les
+                        anciennes données : recalculez pour un conseil à jour.
+                      </span>
+                      <button className="btn btn-drop btn-sm" onClick={run} disabled={running}>
+                        <RefreshCw size={15} /> Recalculer
+                      </button>
+                    </div>
+                  )}
+
                   {latest ? (
                     <div style={{ marginTop: 14 }}>
-                      <TodayCard rec={latest} />
+                      <TodayCard rec={latest} computedAt={rows[0].created_at} />
                     </div>
                   ) : (
                     <div className="panel empty">
@@ -356,6 +484,17 @@ function History({ rows }: { rows: HistoryRow[] }) {
           <span className="dot" style={{ background: "#e6c27a" }} /> À vérifier
         </span>
       </div>
+      <ul className="history-list" aria-label="Derniers calculs">
+        {rows.slice(0, 5).map((r) => {
+          const dose = r.payload.status === "show_dose" ? r.payload.display_dose ?? r.payload.gross_irrigation_mm : null;
+          return (
+            <li key={r.id}>
+              <span className="small muted">{fmtDateTime(r.created_at)}</span>
+              <span className="num">{dose == null ? "À vérifier" : `${fmtMm(dose)} mm`}</span>
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }

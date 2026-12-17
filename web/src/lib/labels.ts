@@ -39,6 +39,18 @@ const REASONS: Record<string, string> = {
   missing_ndvi: "Pas d'image satellite exploitable",
   satellite_stale: "Image satellite de plus de 10 jours",
   low_valid_pixels: "Image trop nuageuse",
+  invalid_weather_date: "Date de la météo invalide",
+  invalid_ndvi: "Valeur NDVI invalide",
+  invalid_satellite_date: "Date de l'image satellite invalide",
+  missing_satellite_date: "Date de l'image satellite manquante",
+  // Agronomy, final week: missing is not zero.
+  missing_rain: "Pluie du jour inconnue",
+  invalid_rain: "Valeur de pluie invalide",
+  invalid_et0: "Évapotranspiration invalide",
+  invalid_wind: "Valeur de vent invalide, traitement suspendu",
+  invalid_irrigation_applied: "Irrigation déjà apportée invalide",
+  dose_not_computable: "La dose n'a pas pu être calculée",
+  reason_not_given: "Raison non transmise par le calcul : relancez-le",
   ok: "Données complètes",
 };
 
@@ -54,6 +66,15 @@ export const BLOCKING = new Set([
   "missing_ndvi",
   "satellite_stale",
   "low_valid_pixels",
+  "invalid_weather_date",
+  "invalid_ndvi",
+  "invalid_satellite_date",
+  "missing_satellite_date",
+  "missing_rain",
+  "invalid_rain",
+  "invalid_et0",
+  "invalid_irrigation_applied",
+  "dose_not_computable",
 ]);
 
 export const reasonLabel = (code: string) => REASONS[code] ?? code;

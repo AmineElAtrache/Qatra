@@ -1,4 +1,4 @@
-import type { AdvisorPlot, AppNotification, AskAnswer, Plot, PlotCreate, Recommendation, Session, SatelliteAnalysis, SatelliteAnalysisRequest, SatelliteLayer } from "./types";
+import type { AdvisorPlot, AppNotification, AskAnswer, AskLanguage, Plot, PlotCreate, PlotUpdate, Recommendation, Session, SatelliteAnalysis, SatelliteAnalysisRequest, SatelliteLayer } from "./types";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -29,6 +29,11 @@ async function call<T>(path: string, init: RequestInit = {}, token?: string): Pr
     try {
       const body = await r.json();
       if (typeof body?.detail === "string") detail = body.detail;
+      else if (Array.isArray(body?.detail)) {
+        // FastAPI validation errors: [{loc, msg, ...}] → one readable line.
+        const msgs = body.detail.map((d: { msg?: string }) => d?.msg).filter(Boolean);
+        if (msgs.length) detail = msgs.join(" ; ");
+      }
     } catch {
       /* body not JSON */
     }
@@ -65,6 +70,9 @@ export const listPlots = (token: string) => call<Plot[]>("/plots", {}, token);
 
 export const createPlot = (token: string, body: PlotCreate) =>
   call<Plot>("/plots", { method: "POST", body: JSON.stringify(body) }, token);
+
+export const updatePlot = (token: string, plotId: string, body: PlotUpdate) =>
+  call<Plot>(`/plots/${encodeURIComponent(plotId)}`, { method: "PATCH", body: JSON.stringify(body) }, token);
 
 export const runRecommendation = (token: string, plotId: string) =>
   call<{ id: number; recommendation: Recommendation }>(
@@ -121,6 +129,8 @@ export async function getSatelliteOverlay(
   };
 }
 
+/** language omitted → the backend detects it from the question. */
+export const askQatra = (token: string, plotId: string, question: string, language?: AskLanguage) =>
 export const askHistory = (token: string, plotId: string) =>
   call<(Pick<AskAnswer, "answer" | "metric_id" | "helpful"> & { question: string })[]>(
     `/plots/${encodeURIComponent(plotId)}/ask/history`, {}, token,
@@ -158,7 +168,7 @@ export const clearAskContext = (token: string, plotId: string) =>
 export const askQatra = (token: string, plotId: string, question: string) =>
   call<AskAnswer>(`/plots/${encodeURIComponent(plotId)}/ask`, {
     method: "POST",
-    body: JSON.stringify({ question }),
+    body: JSON.stringify(language ? { question, language } : { question }),
   }, token);
 
 export const advisorPlots = (token: string) => call<AdvisorPlot[]>("/advisor/plots", {}, token);
