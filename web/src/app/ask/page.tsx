@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { CircleAlert, Database, LoaderCircle, MessageCircleQuestion, MessageSquare, SendHorizontal, Sparkles } from "lucide-react";
 import RequireRole from "@/components/ui/RequireRole";
 import { ApiError, askHistory, askQatra, clearAskContext, listPlots, rateAsk } from "@/lib/api";
@@ -39,7 +40,8 @@ function Chat({ session }: { session: Session }) {
       .then((list) => {
         const live = withoutDemoPlot(list);
         setPlots(live);
-        setPlotId((cur) => (live.some((plot) => plot.public_id === cur) ? cur : live[0]?.public_id ?? ""));
+        const requested = new URLSearchParams(window.location.search).get("plot");
+        setPlotId(cur => live.find(p => p.public_id === (cur || requested))?.public_id ?? live[0]?.public_id ?? "");
       })
       .catch((e) => (e instanceof ApiError && e.status === 401 ? signOut() : setError(e.message)));
   }, [session.token, signOut]);
@@ -115,6 +117,9 @@ function Chat({ session }: { session: Session }) {
           <h2 style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <MessageCircleQuestion size={20} color="var(--drop)" /> Ask Qatra
           </h2>
+          <Link className="btn btn-sm" href={`/ask/performance?plot=${encodeURIComponent(plotId)}`}>
+            Performances
+          </Link>
           <select
             className="select"
             style={{ width: "auto", minHeight: 36 }}
