@@ -114,6 +114,7 @@ export interface Session {
 export interface AskAnswer {
   answer: {
     language: "en" | "fr" | "ar" | "darija";
+    source?: "gemini" | "grok" | "local" | "template" | "fallback";
     answer: string;
     en: string;
     fr: string;

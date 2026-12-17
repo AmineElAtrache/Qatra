@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CircleAlert, LoaderCircle, MessageCircleQuestion, SendHorizontal } from "lucide-react";
 import RequireRole from "@/components/ui/RequireRole";
-import { ApiError, askQatra, listPlots } from "@/lib/api";
+import { ApiError, askQatra, clearAskContext, listPlots } from "@/lib/api";
 import { withoutDemoPlot } from "@/lib/sample";
 import { useSession } from "@/lib/session";
 import type { AskAnswer, Plot, Session } from "@/lib/types";
@@ -45,6 +45,22 @@ function Chat({ session }: { session: Session }) {
     end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [msgs]);
 
+  async function clearChat() {
+    if (!plotId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await clearAskContext(session.token, plotId);
+      setMsgs([]);
+      setQ("");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) signOut();
+      else setError("Impossible de réinitialiser la discussion.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function send(question: string) {
     const text = question.trim();
     if (!text || !plotId || busy) return;
@@ -54,6 +70,9 @@ function Chat({ session }: { session: Session }) {
     setBusy(true);
     try {
       const out = await askQatra(session.token, plotId, text);
+      if (out.answer.source === "fallback") {
+        console.warn("[Ask Qatra] The configured LLM did not return a usable response; using the local grounded fallback.");
+      }
       setMsgs((m) => [...m, { id: Date.now() + 1, from: "bot", answer: out.answer }]);
     } catch (e) {
       if (e instanceof ApiError && e.status === 400) setError("Lancez d'abord le calcul du jour pour cette parcelle.");
@@ -129,6 +148,9 @@ function Chat({ session }: { session: Session }) {
         )}
 
         <div className="suggestions">
+          <button type="button" className="chip" onClick={clearChat} disabled={busy || !plotId}>
+            Nouvelle discussion
+          </button>
           {SUGGESTIONS.map((s) => (
             <button key={s} className="chip" onClick={() => send(s)} disabled={busy || !plotId}>
               {s}
@@ -146,6 +168,7 @@ function Chat({ session }: { session: Session }) {
           <input
             className="input"
             placeholder="Votre question en darija, français, arabe ou anglais"
+            maxLength={2000}
             value={q}
             onChange={(e) => setQ(e.target.value)}
             aria-label="Votre question"
