@@ -34,6 +34,7 @@ flowchart LR
     pipeline --> gee[Google Earth Engine: Sentinel-2 and Sentinel-1]
     pipeline --> refs[Local FAO and INRA notes]
     pipeline -. optional health probe .-> ollama[Ollama]
+    api -. optional grounded rephrasing .-> llm[Gemini, Grok, or local Ollama]
     api --> artifacts[Local snapshots and PNG overlays]
     worker --> artifacts
     telegram[Telegram webhook client] -.-> api
@@ -67,8 +68,8 @@ The backend is a **modular monolith**, deployed as an API process and an optiona
 | Weather | Open-Meteo | Temperature, rain, wind, humidity, solar radiation and optional provider ET0 |
 | Satellite | Earth Engine Python SDK | Sentinel-2 optical data and Sentinel-1 fallback; requires external project authorization |
 | Agronomy | Python calculations | FAO-56-inspired ET0, Kc, water balance, risk and seasonal arithmetic |
-| Explanation | Deterministic Python templates and local Markdown references | French, Arabic, Darija and English output; no generated LLM advice in the active path |
-| Optional model runtime | Ollama configuration | `/api/tags` health probe only; answers remain deterministic even if available |
+| Explanation | Deterministic Python templates, local Markdown references, configured Gemini, Grok, or Ollama | French, Arabic, Darija and English answers remain grounded in stored results; the selected model only rephrases the selected language |
+| Model selection | `LLM_config` setting | `gemini` uses `API_KEY_gemini`; `grok` uses `GROK_API`; `local` uses the configured Ollama URL and model |
 | Notifications | PostgreSQL messages + frontend polling; optional Telegram Bot API | In-app inbox works without paid services; outbound Telegram text adapter exists |
 | Packaging | Docker Compose, Dockerfiles, Makefile | Local reproducible service startup and common commands |
 | Testing/CI | pytest, FastAPI TestClient, GitHub Actions, Next.js build | Backend regression tests, contract JSON parsing and frontend build/typecheck |

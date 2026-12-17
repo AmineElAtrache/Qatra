@@ -140,7 +140,7 @@ Five people build it, at the same level. Module M352, Advanced AI Engineering.
 | --- | --- | --- |
 | Mapping | Leaflet + OpenStreetMap | Free. Map display and plot boundary drawing. Replaces Mapbox. |
 | Satellite imagery | Sentinel-1 / Sentinel-2 via Copernicus Data Space | Free under conditions. Google Earth Engine remains an option for eligible non-commercial research. |
-| Conversational API | Ollama, open-source model run locally | No API fees. Depends on the machine’s hardware. |
+| Conversational API | Gemini, Grok, or local Ollama (`LLM_config` in `.env`) | Handles conversation and drafts irrigation explanations. Qatra fills in saved measurements locally and falls back to templates when needed. |
 | Speech | Piper or Web Speech API | Free locally. Test voice quality before choosing for Darija. |
 | Notifications | Built-in web notifications, or a Telegram Bot | Free alternative to WhatsApp Cloud API, which can incur costs. |
 | Web | Next.js, TypeScript, Leaflet | One site for the phone and the laptop. |
@@ -180,7 +180,7 @@ flowchart TB
   cds[Copernicus Data Space]
   om[Open-Meteo]
   tg[Telegram Bot]
-  llm[Ollama local]
+  llm[Gemini, Grok, or local Ollama]
   web --> api
   advisor --> api
   tgUser --> tg
@@ -229,7 +229,9 @@ flowchart LR
 
 **Validator.** Stands in front of anything the farmer can see. `show_dose` requires a known stage, a known irrigation method, ET0 newer than 48 hours, and a satellite scene no older than 10 days. Otherwise the status is `needs_check`. Spray text is withheld when the wind rule fails. The computed millimetres stay stored either way. Built by the Backend seat.
 
-**Agent Explication.** Writes Darija, French, and Arabic from the validated JSON and a small FAO and INRA folder. Ask Qatra on the web and from Telegram uses that same JSON. Every number in the text already exists in the result. If the model is down, a template fills the three languages from the JSON fields. Built by the Explanation seat.
+**Agent Explication.** Writes Darija, French, Arabic and English from validated JSON and local FAO and INRA references. Ask Qatra on the web and Telegram uses the same stored results. The selected provider can answer greetings and help requests and phrase irrigation explanations. Qatra supplies the values and units locally. Satellite, missing-data and spraying replies use templates.
+
+For native development, run `python -m pip install -r requirements.txt -e ./app/agent-ai-ask` from `backend`. See the [agent setup and extension guide](backend/app/agent-ai-ask/README.md).
 
 **Agent Interface.** Sends the Telegram text and, when Piper or Web Speech returns audio, a Darija voice note. The web card is the same text. Built by the Interface seat.
 
@@ -435,6 +437,14 @@ qatra/
 
 ```bash
 cp .env.example .env
+# Choose a provider: gemini, grok, or local (Ollama).
+# LLM_config=local
+# Set the matching API key for Gemini or Grok:
+# API_KEY_gemini=your-gemini-api-key
+# GROK_API=your-xai-api-key
+# Optional model overrides:
+# GEMINI_MODEL=gemini-2.5-flash
+# GROK_MODEL=grok-3-mini
 docker compose up --build
 # API  http://localhost:8000/docs
 # Web  http://localhost:3000
