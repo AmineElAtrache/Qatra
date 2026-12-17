@@ -33,12 +33,15 @@ Le client ne reçoit jamais les clés des fournisseurs de modèles.
 
 ### Mémoire et confidentialité
 
-La session du serveur conserve le sujet, la langue et des compteurs en mémoire
-par agriculteur et parcelle. Elle expire après 30 minutes d’inactivité.
-Chaque processus garde au maximum 512 sessions. Un redémarrage réinitialise
-les sessions et plusieurs processus peuvent avoir des contextes différents.
-Une relance reprend le sujet et relit les résultats actuels. Le serveur ne
-joint aucun historique au prompt. Le mode lot utilise `use_context=false`.
+La migration `0005_ask_turns` ajoute une table privée par agriculteur et parcelle.
+Elle conserve les questions, les réponses multilingues, le sujet et la langue
+jusqu’à la suppression de la discussion, y compris après un redémarrage.
+Le client web recharge les échanges avec `GET /api/v1/plots/{public_id}/ask/history`.
+Le nom vient de la dernière présentation explicite dans la discussion.
+« Quel est mon nom ? » et « Mes questions précédentes » sont traitées localement
+par [memory.py](../services/ask/memory.py). Le serveur ne joint ni l’historique
+ni le nom mémorisé au prompt. Les relances utilisent les résultats actuels.
+Le mode lot utilise `use_context=false` et ne lit ni ne modifie cette mémoire.
 Le bouton **Nouvelle discussion** et la commande interactive `clear` appellent
 `POST /api/v1/plots/{public_id}/ask/clear` sans supprimer les recommandations.
 
