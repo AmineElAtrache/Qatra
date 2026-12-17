@@ -102,6 +102,24 @@ def test_stored_changes_only(question, language, up, down):
         assert not any(word in text for word in ("0.99", "12.3", " mm", "FAO", "%"))
 
 
+def test_bad_pair_keeps_dated_recommendation_distinct_from_changes():
+    state = {
+        "status": "show_dose", "satellite_quality": "good", "ndvi_observed_at": "2026-12-10",
+        "ndvi": 0.21, "ndwi": -0.14, "valid_pixel_pct": 100,
+        "satellite_analysis": {"status": "partial", "missing_data_reasons": ["observation_quality_not_good"],
+                               "temporal_comparison": None},
+    }
+    result = ask("NDVI and NDMI?", state)
+    for lang in explain.LANGUAGES:
+        assert all(value in result[lang] for value in ("2026-12-10", "0.21", "-0.14"))
+    assert "no usable change" in result["en"]
+    assert "recommendation" in result["en"]
+    for change in ({"valid_pixel_pct": 5}, {"ndvi_observed_at": "bad"}, {"satellite_quality": "poor"},
+                   {"satellite_analysis": {"status": "unavailable"}}, {"satellite_analysis": {"status": "no_data"}}):
+        text = ask("NDVI?", {**state, **change})["answer"]
+        assert "0.21" not in text and "-0.14" not in text
+
+
 def test_no_computation_from_acquisitions_or_single_readings():
     report = {"status": "partial", "temporal_comparison": None,
               "available_acquisitions": [{"ndvi": 0.41}, {"ndvi": 0.67}]}

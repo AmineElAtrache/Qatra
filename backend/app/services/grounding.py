@@ -198,6 +198,10 @@ _CHANGE = {
                          "لا يوجد تغير مسجل صالح للمقارنة", "ma kaynch far9 msjjel sal7"),
 }
 _OBSERVATION = localized("Stored reading", "Valeur enregistrée", "القيمة المسجلة", "L9ima li tsjjlat")
+_RECOMMENDATION_READING = localized(
+    "Reading used for the recommendation", "Relevé utilisé pour la recommandation",
+    "القياس المستخدم في التوصية", "L9ima li tsta3mlat f tawsiya",
+)
 
 
 def _comparison(report: dict) -> tuple[dict, str]:
@@ -239,11 +243,29 @@ def satellite_text(data: dict, language: str) -> str:
         else:
             absent.append(index.upper())
 
-    # Do not fill a failed analysis with values from another observation.
-    if report is data and "temporal_comparison" not in data and set(gaps) <= {"ndvi", "ndmi"}:
+    # A comparison may lack a usable pair even though the recommendation
+    # has a dated reading. Keep its source separate from the change values.
+    single = report is data and "temporal_comparison" not in data
+    raw_date = data.get("ndvi_observed_at")
+    try:
+        observed = date.fromisoformat(raw_date).isoformat() if isinstance(raw_date, str) else None
+    except ValueError:
+        observed = None
+    separate = (
+        report is not data and report.get("status") == "partial"
+        and gaps in (["incompatible"], ["pair"]) and not changes
+        and data.get("status") == "show_dose" and data.get("satellite_quality") == "good"
+        and observed is not None and not _image_gaps(data)
+    )
+    if (single and set(gaps) <= {"ndvi", "ndmi"}) or separate:
+        readings = []
         for index, value in (("ndvi", data.get("ndvi")), ("ndmi", data.get("ndmi", data.get("ndwi")))):
             if index not in gaps and valid_number(value) and -1 <= value <= 1:
-                parts.append(f"{_OBSERVATION[language]} ({index.upper()}) {value}.")
+                readings.append(f"{index.upper()} {value}")
+        if readings:
+            label = _RECOMMENDATION_READING[language] if separate else _OBSERVATION[language]
+            stamp = f" ({observed})" if observed else ""
+            parts.append(f"{label}{stamp} — {', '.join(readings)}.")
     if period and changes:
         parts.append(period + ".")
     parts.extend(changes)
