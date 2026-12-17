@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { SessionProvider } from "@/lib/session";
 import TopBar from "@/components/ui/TopBar";
+import WaterBackdrop from "@/components/ui/WaterBackdrop";
 
 export const metadata: Metadata = {
   title: "Qatra",
@@ -26,10 +27,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
       </head>
       <body>
-        <SessionProvider>
-          <TopBar />
-          {children}
-        </SessionProvider>
+        <WaterBackdrop />
+        <div className="app-content">
+          <SessionProvider>
+            <TopBar />
+            {children}
+          </SessionProvider>
+        </div>
       </body>
     </html>
   );
