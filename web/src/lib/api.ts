@@ -126,6 +126,24 @@ export const askHistory = (token: string, plotId: string) =>
     `/plots/${encodeURIComponent(plotId)}/ask/history`, {}, token,
   );
 
+export interface AskSample {
+  time: string;
+  latency_ms: number;
+  source: string;
+  provider: string | null;
+  helpful: boolean | null;
+  attempts: number;
+  retries: number;
+  reported: number;
+  total_tokens: number;
+  reason: string | null;
+}
+
+export const askPerformance = (token: string, plotId: string, days: number) =>
+  call<{ truncated: boolean; samples: AskSample[] }>(
+    `/plots/${encodeURIComponent(plotId)}/ask/performance?days=${days}`, {}, token,
+  );
+
 export const rateAsk = (token: string, plotId: string, metricId: number, helpful: boolean | null) =>
   call<{ helpful: boolean | null }>(`/plots/${encodeURIComponent(plotId)}/ask/feedback/${metricId}`, {
     method: "PUT",
