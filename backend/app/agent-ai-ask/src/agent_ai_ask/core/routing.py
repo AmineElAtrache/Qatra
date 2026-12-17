@@ -11,6 +11,8 @@ GREETINGS: dict[str, set[str]] = {
     "darija": {"salam", "slm", "salam alaykom", "salam 3likom", "salam 3alaykom"},
 }
 
+_DARIJA_WATERING = {"s9i", "sqi", "ns9i", "nsqi", "ns9iw", "nsqiw"}
+
 INTENT_KEYWORDS: dict[str, set[str]] = {
     "summary": {
         "recommend", "recommand", "summary", "résumé", "que faire", "tawsiya", "توصية", "ملخص",
@@ -21,7 +23,7 @@ INTENT_KEYWORDS: dict[str, set[str]] = {
     "missing": {"missing", "unavailable", "no data", "needs_check", "manqu", "indisponible", "incompl", "vérifier", "ناقص", "مفقود", "غير متاح", "التحقق", "na9s", "makaynach"},
     "disease": {"risk", "risque", "disease", "maladie", "fung", "مرض", "خطر"},
     "spray": {"wind", "spray", "pulv", "traiter", "رش", "ريح", "rrach", "nrach", "vent"},
-    "irrigation": {"irrig", "water", "eau", "lma", "s9i", "sqi", "dose", "doses", "doza", "etc", "mm", "سقي", "ماء", "الري", "جرعة"},
+    "irrigation": {"irrig", "water", "eau", "lma", *_DARIJA_WATERING, "dose", "doses", "doza", "etc", "mm", "سقي", "ماء", "الري", "جرعة"},
 }
 
 NAME_PREFIXES: dict[str, str] = {
@@ -37,7 +39,7 @@ NAME_PREFIXES: dict[str, str] = {
 
 
 # Match short words as tokens. For instance, "comment" contains "mm".
-_WORDS = {"mm", "eau", "lma", "s9i", "sqi", "dose", "doses", "doza", "etc", "vent"}
+_WORDS = {"mm", "eau", "lma", *_DARIJA_WATERING, "dose", "doses", "doza", "etc", "vent"}
 _PRIORITY = (Intent.SATELLITE, Intent.MISSING, Intent.DISEASE, Intent.SPRAY,
              Intent.IRRIGATION, Intent.SUMMARY)
 
@@ -61,8 +63,8 @@ class IntentRouter:
             return introduction[0]
         if re.search(r"[\u0621-\u064a]", question):
             return "ar"
-        if re.search(
-            r"\b(lma|s9i|sqi|doza|wach|chno|3lach|3lash|ach|fin|kifach|dyal|tswira|tsawer|"
+        if _DARIJA_WATERING.intersection(re.findall(r"\w+", question.casefold())) or re.search(
+            r"\b(lma|doza|wach|chno|3lach|3lash|ach|fin|kifach|dyal|tswira|tsawer|"
             r"bddl|tbeddel|na9s[ain]*|makaynach|t3awenni|t3awni|3awenni|nrach|rrach)\b", question.lower(),
         ):
             return "darija"

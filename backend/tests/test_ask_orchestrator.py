@@ -40,6 +40,18 @@ def test_greeting_with_introduction_stays_local_in_all_languages(monkeypatch):
     assert all("Zakaria" in reply.raw_response[lang] for lang in ("en", "fr", "darija", "ar"))
 
 
+def test_darija_watering_respects_stored_decision(monkeypatch):
+    monkeypatch.setattr(explain.settings, "llm_config", "")
+    session = orchestrator.AskOrchestrator("A", 7)
+    payload = {"status": "show_dose", "gross_irrigation_mm": 2.35}
+    for question in ("Wach n9der ns9i lyoum ?", "Nsqi?", "ns9iw?", "nsqiw?"):
+        reply = asyncio.run(session.ask(question, payload=payload))
+        assert reply.language == "darija" and "2.35" in reply.answer
+    payload["status"] = "needs_check"
+    reply = asyncio.run(session.ask("Wach n9der ns9i lyoum ?", payload=payload))
+    assert "Ma kaynach doza" in reply.answer and "2.35" not in reply.answer
+
+
 def test_sessions_isolate_owner_and_plot_and_expire(monkeypatch):
     monkeypatch.setattr(orchestrator, "_sessions", orchestrator.OrderedDict())
     monkeypatch.setattr(orchestrator, "_MAX_SESSIONS", 2)
