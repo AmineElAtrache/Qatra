@@ -1130,6 +1130,9 @@ textarea {
   margin: 0;
 }
 
+.ask-rating { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.ask-rating .chip[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+
 .answer-source {
   display: flex;
   align-items: center;

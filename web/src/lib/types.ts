@@ -112,6 +112,8 @@ export interface Session {
 }
 
 export interface AskAnswer {
+  metric_id?: number | null;
+  helpful?: boolean | null;
   answer: {
     language: "en" | "fr" | "ar" | "darija";
     source?: "gemini" | "grok" | "local" | "template" | "fallback";

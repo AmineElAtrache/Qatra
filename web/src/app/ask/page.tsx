@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CircleAlert, Database, LoaderCircle, MessageCircleQuestion, MessageSquare, SendHorizontal, Sparkles } from "lucide-react";
 import RequireRole from "@/components/ui/RequireRole";
-import { ApiError, askHistory, askQatra, clearAskContext, listPlots } from "@/lib/api";
+import { ApiError, askHistory, askQatra, clearAskContext, listPlots, rateAsk } from "@/lib/api";
 import { withoutDemoPlot } from "@/lib/sample";
 import { useSession } from "@/lib/session";
 import type { AskAnswer, Plot, Session } from "@/lib/types";
@@ -15,7 +15,9 @@ const SUGGESTIONS = [
   "Comment le NDVI et le NDMI ont-ils évolué ?",
 ];
 
-type Msg = { id: number; from: "me" | "bot"; text?: string; answer?: AskAnswer["answer"] };
+type Msg = Pick<AskAnswer, "metric_id" | "helpful"> & {
+  id: number; from: "me" | "bot"; text?: string; answer?: AskAnswer["answer"];
+};
 
 export default function AskPage() {
   return <RequireRole role="farmer">{(s) => <Chat session={s} />}</RequireRole>;
@@ -50,9 +52,9 @@ function Chat({ session }: { session: Session }) {
     askHistory(session.token, plotId)
       .then((turns) => {
         if (!active) return;
-        setMsgs(turns.flatMap<Msg>(({ question, answer }, i) => [
+        setMsgs(turns.flatMap<Msg>(({ question, answer, metric_id, helpful }, i) => [
           { id: i * 2, from: "me", text: question },
-          { id: i * 2 + 1, from: "bot", answer },
+          { id: i * 2 + 1, from: "bot", answer, metric_id, helpful },
         ]));
       })
       .catch((e) => {
@@ -96,7 +98,7 @@ function Chat({ session }: { session: Session }) {
       if (out.answer.source === "fallback") {
         console.warn("[Ask Qatra] The configured LLM did not return a usable response; using the local grounded fallback.");
       }
-      setMsgs((m) => [...m, { id: Date.now() + 1, from: "bot", answer: out.answer }]);
+      setMsgs((m) => [...m, { id: Date.now() + 1, from: "bot", answer: out.answer, metric_id: out.metric_id }]);
     } catch (e) {
       if (e instanceof ApiError && e.status === 400) setError("Lancez d'abord le calcul du jour pour cette parcelle.");
       else if (e instanceof ApiError && e.status === 401) signOut();
@@ -155,6 +157,8 @@ function Chat({ session }: { session: Session }) {
             ) : (
               <div key={m.id} className="bubble bot">
                 {m.answer && <Reply result={m.answer} />}
+                {m.metric_id && <Rating key={m.metric_id} initial={m.helpful ?? null}
+                  token={session.token} plot={plotId} id={m.metric_id} />}
               </div>
             ),
           )}
@@ -205,6 +209,34 @@ function Chat({ session }: { session: Session }) {
         </form>
       </section>
     </main>
+  );
+}
+
+function Rating({ token, plot, id, initial }: { token: string; plot: string; id: number; initial: boolean | null }) {
+  const [value, setValue] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function vote(choice: boolean) {
+    setSaving(true);
+    setFailed(false);
+    try {
+      setValue((await rateAsk(token, plot, id, choice === value ? null : choice)).helpful);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="ask-rating" role="group" aria-label="Cette réponse vous a-t-elle aidé ?">
+      {[true, false].map(choice => (
+        <button type="button" key={String(choice)} className="chip" aria-pressed={value === choice}
+          disabled={saving} onClick={() => vote(choice)}>
+          {value === choice ? "✓ " : ""}{choice ? "Utile" : "Pas utile"}
+        </button>
+      ))}
+      {failed && <span role="alert">Avis non enregistré</span>}
+    </div>
   );
 }
 
