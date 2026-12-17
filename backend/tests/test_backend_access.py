@@ -233,6 +233,34 @@ def test_private_ask_history_and_reset(setup):
     assert "NDVI?" not in ask("What did I ask earlier?")
 
 
+def test_ask_performance_privacy_feedback_and_reset(setup, monkeypatch):
+    client, users, factory = setup
+    route = "/api/v1/plots/MA-001/ask"
+    owner, other = headers(users[0]), headers(users[1])
+    with factory() as db:
+        db.add(Plot(public_id="SECOND", owner_id=users[0].id))
+        db.commit()
+    monkeypatch.setattr(settings, "llm_config", "gemini")
+    monkeypatch.setattr(settings, "api_key_gemini", "")
+    first = client.post(route, headers=owner, json={"question": "My name is Secret"}).json()
+    client.post(route, headers=owner, json={"question": "Hi"})
+    report = route + "/performance"
+    vote = route + f"/feedback/{first['metric_id']}"
+    assert client.get(report, headers=other).status_code == 404
+    assert client.get(report + "?days=0", headers=owner).status_code == 422
+    for path, user in [(vote, other), (vote.replace("MA-001", "SECOND"), owner)]:
+        assert client.put(path, headers=user, json={"helpful": True}).status_code == 404
+    for value in [True, None, False]:
+        assert client.put(vote, headers=owner, json={"helpful": value}).status_code == 200
+        assert client.get(route + "/history", headers=owner).json()[0]["helpful"] is value
+    assert client.post(route + "/clear", headers=owner).status_code == 200
+    response = client.get(report, headers=owner)
+    assert "Secret" not in response.text and "question" not in response.text
+    failed, local = response.json()["samples"]
+    assert failed["source"] == "fallback" and failed["reason"] == "configuration"
+    assert local["helpful"] is False and local["latency_ms"] >= 0 and local["attempts"] == 0
+
+
 def test_cli_reads_multilingual_api_response(setup):
     from agent_ai_ask import ask_qatra_async
 
