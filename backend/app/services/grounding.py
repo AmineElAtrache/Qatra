@@ -4,13 +4,10 @@ import math
 from datetime import date
 from typing import Any
 
+from agent_ai_ask.core.messages import localized
+from agent_ai_ask.core.models import LANGUAGES
+
 from app.services.validator import MIN_VALID_PIXELS
-
-LANGUAGES = ("en", "fr", "ar", "darija")
-
-
-def localized(en: str, fr: str, ar: str, darija: str) -> dict[str, str]:
-    return {"en": en, "fr": fr, "ar": ar, "darija": darija}
 
 
 def valid_number(value: Any) -> bool:
