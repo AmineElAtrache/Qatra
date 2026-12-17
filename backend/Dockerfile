@@ -9,6 +9,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY app/agent-ai-ask ./app/agent-ai-ask
+RUN pip install --no-cache-dir --no-deps -e ./app/agent-ai-ask
 COPY . .
 
 EXPOSE 8000

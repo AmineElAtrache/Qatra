@@ -8,6 +8,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.core.config import settings
 from app.core.database import Base, get_db
 from app.core.geo import default_ma001_geojson, geojson_to_text
 from app.core.security import create_access_token
@@ -15,6 +16,13 @@ from app.domain.models import Farmer, Plot, Recommendation
 from app.main import app
 from app.workers import daily
 from app.api.v1 import ask, jobs, recommendations, plots
+from app.services import explain
+
+
+@pytest.fixture(autouse=True)
+def disable_grok_by_default(monkeypatch):
+    monkeypatch.setattr(settings, "grok_api", "")
+    monkeypatch.setattr(settings, "llm_config", "")
 
 
 @pytest.fixture
@@ -128,6 +136,33 @@ def test_manual_recommendation_passes_polygon_and_stores_row(setup, monkeypatch)
         assert db.query(Recommendation).one().payload["status"] == "needs_check"
 
 
+def test_ask_reports_model_source_and_renders_plot_values_locally(setup, monkeypatch):
+    monkeypatch.setattr(settings, "gemini_model", "models/gemini-test")
+    client, users, factory = setup
+    state = {"status": "show_dose", "display_dose": 2.75, "spray_blocked": True}
+    with factory() as db:
+        plot = db.query(Plot).filter_by(public_id="MA-001").one()
+        db.add(Recommendation(plot_id=plot.id, engine_version="test", status="show_dose", payload=state))
+        db.commit()
+    model = AsyncMock(side_effect=["Can I help with your plot?", "Pour cette parcelle, voici [DOSE]."])
+    monkeypatch.setattr(settings, "llm_config", "gemini")
+    monkeypatch.setattr("app.services.explain._llm_rephrase", model)
+    route = "/api/v1/plots/MA-001/ask"
+    for message in ("can u help me ?", "Pourquoi cette dose aujourd'hui ?"):
+        response = client.post(route, headers=headers(users[0]), json={"question": message})
+        result = response.json()["answer"]
+        assert result["source"] == "gemini"
+        assert result[result["language"]] == result["answer"]
+    assert "dose brute" in result["fr"] and "2.75 mm" in result["fr"]
+    assert "2.75" not in str(model.await_args_list)
+    assert model.await_args.args[2] == "[DOSE]"
+    monkeypatch.setattr(settings, "gemini_model", "models/different-model")
+    chat, dose = client.get(route + "/history", headers=headers(users[0])).json()
+    assert chat["answer"]["model"] == "gemini-test" and chat["answer"]["evidence"] is None
+    assert dose["answer"]["provider"] == "gemini" and dose["answer"]["evidence"] == "stored"
+    assert dose["answer"]["model_lookup"] is False
+
+
 def test_ask_uses_authorized_plot_payload_even_if_snapshot_changes(setup, monkeypatch):
     client, users, factory = setup
     payload = {"plot_id": "MA-001", "status": "needs_check"}
@@ -136,12 +171,109 @@ def test_ask_uses_authorized_plot_payload_even_if_snapshot_changes(setup, monkey
         db.add(Recommendation(plot_id=plot.id, engine_version="test", status="needs_check", payload=payload))
         db.commit()
     monkeypatch.setattr(ask, "save_last_stored_state", lambda state: None)
-    handler = AsyncMock(return_value={"answer": "Check the plot"})
-    monkeypatch.setattr(ask, "ask_qatra", handler)
+    handler = AsyncMock(wraps=explain.ask_qatra)
+    monkeypatch.setattr(explain, "ask_qatra", handler)
     response = client.post("/api/v1/plots/MA-001/ask", json={"question": "Water?"}, headers=headers(users[0]))
     assert response.status_code == 200
     assert handler.call_args.kwargs["last_payload"] == payload
     assert client.post("/api/v1/plots/PRIVATE/ask", json={"question": "Water?"}, headers=headers(users[0])).status_code == 404
+
+
+def test_agent_context_is_scoped_and_clearable(setup):
+    client, users, factory = setup
+    route = "/api/v1/plots/MA-001/ask"
+    owner = headers(users[0])
+    with factory() as db:
+        plot = db.query(Plot).filter_by(public_id="MA-001").one()
+        db.add(Recommendation(plot_id=plot.id, engine_version="test", status="show_dose",
+                              payload={"status": "show_dose", "ndvi": 0.44, "ndwi": 0.22}))
+        db.commit()
+    assert client.post(route, headers=owner, json={"question": "   "}).status_code == 422
+    response = client.post(route, headers=owner, json={"question": "Quel est le NDVI ?"}).json()
+    assert response["from_recommendation_id"] is not None
+    answer = response["answer"]
+    assert all("0.44" in answer[key] for key in ("fr", "ar", "en", "darija"))
+    assert answer["language"] == "fr" and answer["answer"] == answer["fr"]
+    assert answer["provider"] is None and answer["evidence"] == "stored"
+    independent = client.post(route, headers=owner, json={"question": "Why?", "use_context": False})
+    assert "0.44" not in independent.text
+    assert client.post(route + "/clear", headers=headers(users[1])).status_code == 404
+    followup = client.post(route, headers=owner, json={"question": "Why?"}).json()["answer"]
+    assert "0.44" in followup["answer"] and followup["language"] == "en"
+    assert client.post(route + "/clear", headers=owner).status_code == 200
+    assert "0.44" not in client.post(route, headers=owner, json={"question": "Why?"}).text
+
+
+def test_private_ask_history_and_reset(setup):
+    client, users, factory = setup
+    route = "/api/v1/plots/MA-001/ask"
+    owner = headers(users[0])
+    with factory() as db:
+        db.add(Plot(public_id="SECOND", owner_id=users[0].id))
+        db.commit()
+
+    def ask(question, path=route, context=True):
+        response = client.post(path, headers=owner, json={"question": question, "use_context": context})
+        return response.json()["answer"]["answer"]
+
+    ask("My name is Zakaria")
+    ask("NDVI?")
+    assert "NDVI?" in ask("What was my last question?")
+    assert "Zakaria" in ask("Quel est mon nom ?")
+    assert "NDVI?" in ask("Mes questions précédentes")
+    assert "Zakaria" not in ask("What is my name?", context=False)
+    assert "Zakaria" not in ask("What is my name?", "/api/v1/plots/SECOND/ask")
+    assert client.get(route + "/history", headers=headers(users[1])).status_code == 404
+    history = client.get(route + "/history", headers=owner).json()
+    assert len(history) == 5 and history[1]["question"] == "NDVI?"
+    assert "Zakaria" in history[3]["answer"]["fr"]
+    assert client.post(route + "/clear", headers=owner).status_code == 200
+    assert client.get(route + "/history", headers=owner).json() == []
+    assert "Zakaria" not in ask("What is my name?")
+    assert "NDVI?" not in ask("What did I ask earlier?")
+
+
+def test_ask_performance_privacy_feedback_and_reset(setup, monkeypatch):
+    client, users, factory = setup
+    route = "/api/v1/plots/MA-001/ask"
+    owner, other = headers(users[0]), headers(users[1])
+    with factory() as db:
+        db.add(Plot(public_id="SECOND", owner_id=users[0].id))
+        db.commit()
+    monkeypatch.setattr(settings, "llm_config", "gemini")
+    monkeypatch.setattr(settings, "api_key_gemini", "")
+    first = client.post(route, headers=owner, json={"question": "My name is Secret"}).json()
+    client.post(route, headers=owner, json={"question": "Hi"})
+    report = route + "/performance"
+    vote = route + f"/feedback/{first['metric_id']}"
+    assert client.get(report, headers=other).status_code == 404
+    assert client.get(report + "?days=0", headers=owner).status_code == 422
+    for path, user in [(vote, other), (vote.replace("MA-001", "SECOND"), owner)]:
+        assert client.put(path, headers=user, json={"helpful": True}).status_code == 404
+    for value in [True, None, False]:
+        assert client.put(vote, headers=owner, json={"helpful": value}).status_code == 200
+        assert client.get(route + "/history", headers=owner).json()[0]["helpful"] is value
+    assert client.post(route + "/clear", headers=owner).status_code == 200
+    response = client.get(report, headers=owner)
+    assert "Secret" not in response.text and "question" not in response.text
+    failed, local = response.json()["samples"]
+    assert failed["source"] == "fallback" and failed["reason"] == "configuration"
+    assert local["helpful"] is False and local["latency_ms"] >= 0 and local["attempts"] == 0
+
+
+def test_cli_reads_multilingual_api_response(setup):
+    from agent_ai_ask import ask_qatra_async
+
+    client, users, _ = setup
+    token = headers(users[0])["Authorization"].split(" ", 1)[1]
+
+    class Adapter:
+        async def post(self, url, **kwargs):
+            return client.post(url, **kwargs)
+
+    result = asyncio.run(ask_qatra_async("http://testserver", token, "MA-001", "Bonjour", None, Adapter()))
+    assert result.language == "fr" and result.answer.startswith("Bonjour")
+    assert result.raw_response["answer"]["fr"] == result.answer
 
 
 def test_owner_can_patch_plot_without_rewriting_history(setup):
@@ -282,7 +414,7 @@ def test_ask_reads_only_the_latest_saved_plot_analysis(setup, monkeypatch):
     assert run.await_count == 1
 
     assert client.post(route + "/satellite-analysis", headers=headers(users[0]), json=window).status_code == 200
-    offline = asyncio.run(ask.ask_qatra("NDVI?"))
+    offline = asyncio.run(explain.ask_qatra("NDVI?"))
     assert "0.23" not in offline["en"] and "No usable optical image" in offline["en"]
     result = client.post(route + "/ask", headers=headers(users[0]), json=body).json()["answer"]
     assert "0.23" not in result["en"] and "No usable optical image" in result["en"]

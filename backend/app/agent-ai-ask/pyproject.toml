@@ -1,0 +1,23 @@
+[project]
+name = "agent-ai-ask"
+version = "0.1.0"
+description = "Shared Ask Qatra routing and command-line client"
+readme = "README.md"
+authors = [
+    { name = "pro1x", email = "zakariaeelhaddouchi@ump.ac.ma" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28.0",
+]
+
+[project.scripts]
+agent-ai-ask = "agent_ai_ask:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
