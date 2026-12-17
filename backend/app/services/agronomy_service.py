@@ -281,7 +281,10 @@ def fungal_factors(
     """Which wet-weather conditions are met today, in a fixed order.
 
     None when humidity or temperature is missing: the risk is then unknown,
-    not "low". Missing rain counts as no rain (Open-Meteo sends 0 when dry).
+    not "low". Rain 0 mm is "no rain" (Open-Meteo sends 0 when dry); rain
+    unknown is not: it makes the risk unknown whenever rain could change the
+    level. With neither humid nor mild air the level is "low" whatever the
+    rain, so that case is still answered.
     """
     if humidity_pct is None or temperature_c is None:
         return None
@@ -291,7 +294,9 @@ def fungal_factors(
         factors.append(FUNGAL_FACTOR_HUMID)
     if t_lo <= temperature_c <= t_hi:
         factors.append(FUNGAL_FACTOR_MILD)
-    if (rain_mm or 0.0) >= FUNGAL_RAIN_MIN_MM:
+    if rain_mm is None:
+        return [] if not factors else None
+    if rain_mm >= FUNGAL_RAIN_MIN_MM:
         factors.append(FUNGAL_FACTOR_RAIN)
     return factors
 
@@ -332,9 +337,10 @@ class AgronomyInput:
     et0_mm_day: float | None
     stage: str | None
     irrigation_method: str | None
-    effective_rain_mm: float | None = 0.0
-    wind_kmh: float | None = 0.0
-    area_ha: float = 1.0
+    # No invented defaults: an input that was not measured stays None.
+    effective_rain_mm: float | None = None
+    wind_kmh: float | None = None
+    area_ha: float | None = None
     # Optional — when given, they refine the result:
     humidity_pct: float | None = None
     temperature_c: float | None = None
@@ -361,11 +367,46 @@ class AgronomyResult:
     missing: list[str] = field(default_factory=list)
     fungal_factors: list[str] | None = None
 
+    @property
+    def dose_computable(self) -> bool:
+        """True only when every input of the gross dose was really available.
+
+        The validator uses it: a dose that could not be computed can never be
+        shown, whatever the weather and satellite freshness say.
+        """
+        return self.gross_irrigation_mm is not None
+
+
+def _measured(value: float | None, *, low: float = 0.0, high: float | None = None) -> tuple[float | None, bool]:
+    """Return (value, invalid). A non-finite or out-of-range value becomes None.
+
+    Zero is a real measurement (no rain, no wind) and is kept. A negative
+    rain or wind, NaN or infinity is a broken input: it is dropped and
+    reported, never clamped to a plausible number.
+    """
+    if value is None:
+        return None, False
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None, True
+    if not math.isfinite(number) or number < low or (high is not None and number > high):
+        return None, True
+    return number, False
+
 
 def run_agronomy(inp: AgronomyInput) -> AgronomyResult:
     """One plot, one day. Pure: same input → same result."""
     reasons: list[str] = []
     missing: list[str] = []
+
+    et0, bad_et0 = _measured(inp.et0_mm_day)
+    rain, bad_rain = _measured(inp.effective_rain_mm)
+    wind, bad_wind = _measured(inp.wind_kmh)
+    humidity, _ = _measured(inp.humidity_pct, high=100.0)
+    temperature, _ = _measured(inp.temperature_c, low=-60.0, high=60.0)
+    area, _ = _measured(inp.area_ha)
+    applied, bad_applied = _measured(inp.irrigation_applied_mm)
 
     kc = kc_for_stage(inp.stage)
     if inp.stage:
@@ -378,11 +419,14 @@ def run_agronomy(inp: AgronomyInput) -> AgronomyResult:
         missing.append("irrigation_method")
         if inp.irrigation_method:
             reasons.append("unknown_irrigation_method")
-    if inp.et0_mm_day is None:
+    if et0 is None:
         missing.append("et0")
-        reasons.append("missing_et0")
+        reasons.append("invalid_et0" if bad_et0 else "missing_et0")
+    if bad_applied:
+        missing.append("irrigation_applied")
+        reasons.append("invalid_irrigation_applied")
 
-    etc = compute_etc(inp.et0_mm_day, kc) if (kc is not None and inp.et0_mm_day is not None) else None
+    etc = compute_etc(et0, kc) if (kc is not None and et0 is not None) else None
 
     taw = raw = depletion = None
     if inp.soil in SOIL_WATER:
@@ -391,16 +435,16 @@ def run_agronomy(inp: AgronomyInput) -> AgronomyResult:
 
     net: float | None = None
     rain_room = None
-    if etc is not None and inp.effective_rain_mm is not None:
+    if etc is not None and rain is not None and applied is not None:
         if taw is not None and inp.depletion_prev_mm is not None:
             # Root-zone mode: refill to field capacity once Dr exceeds RAW.
             rain_room = inp.depletion_prev_mm + etc  # beyond this, rain drains
-            p_eff = effective_rain_mm(inp.effective_rain_mm, rain_room) or 0.0
+            p_eff = effective_rain_mm(rain, rain_room) or 0.0
             step = root_zone_step(
                 depletion_prev_mm=inp.depletion_prev_mm,
                 etc_mm=etc,
                 effective_rain_mm=p_eff,
-                net_irrigation_mm=inp.irrigation_applied_mm,
+                net_irrigation_mm=applied,
                 taw_mm=taw,
             )
             depletion = step.depletion_mm
@@ -412,31 +456,34 @@ def run_agronomy(inp: AgronomyInput) -> AgronomyResult:
                 reasons.append("soil_reserve_ok")
         else:
             # Daily replacement mode (no soil history yet).
-            p_eff = effective_rain_mm(inp.effective_rain_mm) or 0.0
-            net = round(max(etc - p_eff - inp.irrigation_applied_mm, 0.0), 2)
-        if inp.effective_rain_mm and inp.effective_rain_mm > 0:
+            p_eff = effective_rain_mm(rain) or 0.0
+            net = round(max(etc - p_eff - applied, 0.0), 2)
+        if rain > 0:
             reasons.append("rain_reduces_need")
-    elif inp.effective_rain_mm is None:
+    if rain is None:
+        # Rain 0 mm is a measurement; rain unknown is not. Without it the
+        # balance cannot be closed, so no dose is computed (and none shown).
         missing.append("rain")
+        reasons.append("invalid_rain" if bad_rain else "missing_rain")
 
     gross = gross_from_net(net, inp.irrigation_method) if net is not None else None
 
-    blocked = spray_blocked(inp.wind_kmh)
-    if inp.wind_kmh is None:
+    blocked = spray_blocked(wind)
+    if wind is None:
         missing.append("wind")
-        reasons.append("wind_unknown")
+        reasons.append("invalid_wind" if bad_wind else "wind_unknown")
     elif blocked:
         reasons.append("wind_blocks_spray")
 
     factors = fungal_factors(
-        humidity_pct=inp.humidity_pct,
-        temperature_c=inp.temperature_c,
-        rain_mm=inp.effective_rain_mm,
+        humidity_pct=humidity,
+        temperature_c=temperature,
+        rain_mm=rain,
     )
     risk = fungal_risk(
-        humidity_pct=inp.humidity_pct,
-        temperature_c=inp.temperature_c,
-        rain_mm=inp.effective_rain_mm,
+        humidity_pct=humidity,
+        temperature_c=temperature,
+        rain_mm=rain,
     )
     if risk == "high":
         reasons.append("fungal_risk_high")
@@ -450,7 +497,7 @@ def run_agronomy(inp: AgronomyInput) -> AgronomyResult:
         disease_risk=risk,
         reasons=reasons,
         net_irrigation_mm=net,
-        spray_volume_l=None if blocked else spray_volume_liters(inp.area_ha),
+        spray_volume_l=None if (blocked or not area) else spray_volume_liters(area),
         depletion_mm=depletion,
         taw_mm=taw,
         raw_mm=raw,
@@ -477,7 +524,7 @@ def replay_input(payload: Mapping[str, Any]) -> AgronomyInput:
         irrigation_method=payload.get("irrigation_method"),
         effective_rain_mm=payload.get("effective_rain_mm"),
         wind_kmh=payload.get("wind_kmh"),
-        area_ha=payload.get("area_ha") or 1.0,
+        area_ha=payload.get("area_ha"),
         humidity_pct=payload.get("humidity_pct"),
         temperature_c=payload.get("temperature_c"),
     )
@@ -500,13 +547,33 @@ def season_start(day: date) -> date:
 
 @dataclass(frozen=True)
 class SeasonTotals:
+    """Three different quantities, never mixed:
+
+    - ``etc_mm``: estimated need of the trees (FAO-56, computed, not measured);
+    - ``water_advised_mm``: doses Qatra actually showed (status ``show_dose``);
+    - ``water_applied_mm``: water the farmer reported as applied (a field
+      record). Qatra has no meter: it stays None until such records exist.
+
+    A day without a value is counted in a ``days_missing_*`` field, never
+    added as zero. Totals over incomplete days are partial sums.
+    """
+
     season_start: str  # ISO date
     days_counted: int  # days with a stored recommendation
     days_missing_etc: int  # of those, days where ETc could not be computed
-    etc_mm: float | None  # estimated need of the trees
-    rain_mm: float | None  # useful rain
+    etc_mm: float | None  # estimated need of the trees (sum over known days)
+    rain_mm: float | None  # useful rain (sum over days where rain was known)
     water_advised_mm: float | None  # doses actually shown to the farmer
     water_advised_m3: float | None  # same, in m3 for the plot area
+    # Completeness (added in the final week; older readers can ignore them)
+    days_elapsed: int = 0  # calendar days from season start to today
+    days_without_record: int = 0  # days with no calculation at all
+    days_missing_rain: int = 0  # recorded days where rain was unknown
+    days_with_dose: int = 0  # recorded days with a shown dose
+    days_needs_check: int = 0  # recorded days where the dose was withheld
+    water_applied_mm: float | None = None  # reported field irrigation, if any
+    days_with_applied: int = 0  # recorded days carrying such a report
+    complete: bool = False  # every day recorded with ETc and rain known
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -521,12 +588,20 @@ def _as_day(value: date | datetime | str) -> date:
     return datetime.fromisoformat(text).date() if "T" in text or " " in text else date.fromisoformat(text)
 
 
-def _advised_mm(payload: Mapping[str, Any]) -> float:
-    """Water we told the farmer to apply that day. needs_check days count 0."""
+def _advised_mm(payload: Mapping[str, Any]) -> float | None:
+    """Water we told the farmer to apply that day.
+
+    ``needs_check`` → 0.0: Qatra advised nothing that day (a true zero of
+    advice, not a zero need). ``show_dose`` without a dose → None (unknown).
+    """
     if payload.get("status") != "show_dose":
         return 0.0
     dose = payload["display_dose"] if "display_dose" in payload else payload.get("gross_irrigation_mm")
-    return float(dose) if dose is not None else 0.0
+    return float(dose) if dose is not None else None
+
+
+def _known(values: Iterable[Any]) -> list[float]:
+    return [float(v) for v in values if v is not None]
 
 
 def season_totals(
@@ -541,8 +616,10 @@ def season_totals(
     - One value per day: the last recommendation of that day (a second click
       on "Calculer" replaces the first, it does not double the water).
     - No day stored → every total is None (null stays null).
+    - A missing value on a stored day is counted as missing, not as zero.
     """
     start = season_start(today)
+    days_elapsed = (today - start).days + 1
     latest: dict[date, tuple[tuple[float, int], Mapping[str, Any]]] = {}
     for order, (stamp, payload) in enumerate(records):
         day = _as_day(stamp)
@@ -554,20 +631,37 @@ def season_totals(
 
     days = [payload for _, (_, payload) in sorted(latest.items())]
     if not days:
-        return SeasonTotals(start.isoformat(), 0, 0, None, None, None, None)
+        return SeasonTotals(
+            start.isoformat(), 0, 0, None, None, None, None,
+            days_elapsed=days_elapsed, days_without_record=days_elapsed,
+        )
 
-    etc_values = [p.get("etc_mm") for p in days]
-    etc_known = [float(v) for v in etc_values if v is not None]
-    rain = sum(float(p.get("effective_rain_mm") or 0.0) for p in days)
-    water = sum(_advised_mm(p) for p in days)
+    etc_known = _known(p.get("etc_mm") for p in days)
+    rain_known = _known(p.get("effective_rain_mm") for p in days)
+    advised = [_advised_mm(p) for p in days]
+    advised_known = _known(advised)
+    applied_known = _known(p.get("irrigation_applied_mm") for p in days)
+    shown = sum(1 for p in days if p.get("status") == "show_dose")
+
+    days_missing_etc = len(days) - len(etc_known)
+    days_missing_rain = len(days) - len(rain_known)
+    water = round(sum(advised_known), 2) if advised_known else None
     return SeasonTotals(
         season_start=start.isoformat(),
         days_counted=len(days),
-        days_missing_etc=len(etc_values) - len(etc_known),
+        days_missing_etc=days_missing_etc,
         etc_mm=round(sum(etc_known), 2) if etc_known else None,
-        rain_mm=round(rain, 2),
-        water_advised_mm=round(water, 2),
-        water_advised_m3=round(water * area_ha * M3_PER_MM_HA, 1) if area_ha else None,
+        rain_mm=round(sum(rain_known), 2) if rain_known else None,
+        water_advised_mm=water,
+        water_advised_m3=round(water * area_ha * M3_PER_MM_HA, 1) if (area_ha and water is not None) else None,
+        days_elapsed=days_elapsed,
+        days_without_record=days_elapsed - len(days),
+        days_missing_rain=days_missing_rain,
+        days_with_dose=shown,
+        days_needs_check=len(days) - shown,
+        water_applied_mm=round(sum(applied_known), 2) if applied_known else None,
+        days_with_applied=len(applied_known),
+        complete=(len(days) == days_elapsed and days_missing_etc == 0 and days_missing_rain == 0),
     )
 
 

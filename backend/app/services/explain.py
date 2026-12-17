@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import tempfile
 from pathlib import Path
@@ -11,27 +12,24 @@ from typing import Any
 import httpx
 
 from app.core.config import settings
-from app.services.agronomy_service import normalize_method
-from app.services.grounding import LANGUAGES, absent_metrics, localized, missing_inputs, satellite_text, valid_number
+from agent_ai_ask.core.messages import GREETING as _GREETING, INTRODUCTION as _INTRODUCTION, localized
+from agent_ai_ask.core.models import LANGUAGES, Intent
+from agent_ai_ask.core.routing import IntentRouter
+from app.services.ask.providers import _llm_rephrase, _numbers, _valid_draft
+from app.services.ask import telemetry
+from app.services.ask.templates import (
+    _NO_RECOMMENDATION, _REFERENCES, _dose, _irrigation_fields,
+    _missing_text, _spray_text, _template, template_texts,
+)
+from app.services.grounding import missing_inputs, satellite_text
 
-_NO_RECOMMENDATION = localized(
-    "No recommendation is stored for this plot yet.",
-    "Aucune recommandation n’est encore enregistrée pour cette parcelle.",
-    "لا توجد توصية مسجلة لهذه القطعة بعد.",
-    "Mazal ma tsjjlat 7tta tawsiya lhad lard.",
+logger = logging.getLogger(__name__)
+_HELP = localized(
+    "I can help you understand the saved results for this plot. Would you like to check irrigation, spraying, missing data or satellite readings?",
+    "Je peux vous expliquer les résultats enregistrés pour cette parcelle. Souhaitez-vous vérifier l’irrigation, les traitements, les données manquantes ou les relevés satellite ?",
+    "يمكنني شرح النتائج المسجلة لهذه القطعة. هل تريد معرفة المزيد عن الري أو الرش أو البيانات الناقصة أو صور الأقمار الصناعية؟",
+    "N9der n3awnek tfhem natayj li tsjjlo lhad lard. Bghiti tsowel 3la s9i, rrach, lma3loumat li na9sin wla tsawer dyal satellite?",
 )
-_NO_REASON = localized(
-    "The saved results give no specific reason for missing data.",
-    "Les résultats enregistrés ne précisent pas la cause des données manquantes.",
-    "لا تحدد النتائج المسجلة سبب نقص البيانات.",
-    "Natayj li tsjjlo ma fihomch sabab dyal na9s lma3loumat.",
-)
-_NO_DATA = {
-    "en": "The latest recommendation needs verification. No irrigation amount is available yet.",
-    "fr": "La dernière recommandation doit être vérifiée. Aucune dose d'irrigation n'est disponible.",
-    "ar": "يجب التحقق من آخر توصية. لا توجد جرعة ري متاحة حاليا.",
-    "darija": "Khass n2akdo mn akher tawsiya. Ma kaynach doza dyal s9i daba.",
-}
 
 
 def knowledge_dir() -> Path:
@@ -110,152 +108,6 @@ def refresh_snapshot_analysis(plot_id: str, analysis: dict | None) -> None:
         save_last_stored_state(with_satellite_analysis(state, analysis))
 
 
-def _stored_irrigation(data: dict[str, Any]) -> dict[str, Any]:
-    irrigation = data.get("irrigation_recommendation")
-    return irrigation if isinstance(irrigation, dict) else {}
-
-
-def _get(data: dict[str, Any], *keys: str, default: Any = None) -> Any:
-    for key in keys:
-        value = data.get(key)
-        if value is not None:
-            return value
-    return default
-
-
-def _depth(value: Any) -> str | None:
-    return str(value) if valid_number(value) and value >= 0 else None
-
-
-def _dose(data: dict) -> str | None:
-    # An explicit validation decision always takes precedence over legacy fields.
-    if "status" in data:
-        if data["status"] != "show_dose":
-            return None
-        for key in ("display_dose", "gross_irrigation_mm", "water_volume_mm"):
-            if key in data:
-                return _depth(data[key])
-    irrigation = _stored_irrigation(data)
-    if str(irrigation.get("action", "")).upper() == "IRRIGATE":
-        return _depth(irrigation.get("water_volume_mm"))
-    return None
-
-
-def _risk(data: dict[str, Any]) -> str | None:
-    risk = _get(data, "fungal_risk", "disease_risk")
-    if isinstance(risk, dict):
-        risk = _get(risk, "level")
-    if risk is None:
-        return None
-    return str(risk).lower()
-
-
-def _metric_parts(data: dict[str, Any], language: str, dose: str) -> list[str]:
-    labels = {
-        "en": (
-            ("etc_mm", "ETc"),
-            ("effective_rain_mm", "effective rain"),
-            ("gross_irrigation_mm", "gross irrigation"),
-        ),
-        "fr": (
-            ("etc_mm", "ETc"),
-            ("effective_rain_mm", "pluie utile"),
-            ("gross_irrigation_mm", "dose brute"),
-        ),
-        "ar": (
-            ("etc_mm", "ETc"),
-            ("effective_rain_mm", "مطر نافع"),
-            ("gross_irrigation_mm", "جرعة الري الإجمالية"),
-        ),
-        "darija": (
-            ("etc_mm", "ETc"),
-            ("effective_rain_mm", "shta nafi3a"),
-            ("gross_irrigation_mm", "doza dyal s9i"),
-        ),
-    }[language]
-    parts = []
-    for key, label in labels:
-        value = dose if key == "gross_irrigation_mm" else _depth(data.get(key))
-        if value is not None:
-            parts.append(f"{label}: {value} mm")
-    return parts
-
-
-def _template(data: dict[str, Any], language: str) -> str:
-    parts = []
-    dose = _dose(data)
-    if dose is not None:
-        metrics = _metric_parts(data, language, dose)
-        raw_method = data.get("irrigation_method")
-        method_key = normalize_method(raw_method) if isinstance(raw_method, str) else None
-        methods = {
-            "drip": localized("drip", "goutte-à-goutte", "بالتنقيط", "tna9it"),
-            "surface": localized("surface", "gravitaire", "الري السطحي", "s9i set7i"),
-        }
-        method = methods[method_key][language] if method_key else None
-        if language == "en":
-            text = "Stored irrigation values: " + "; ".join(metrics) + "."
-            if method:
-                text += f" Method: {method}."
-        elif language == "fr":
-            text = "Valeurs d'irrigation enregistrées : " + "; ".join(metrics) + "."
-            if method:
-                text += f" Méthode : {method}."
-        elif language == "ar":
-            text = "قيم الري المسجلة: " + "؛ ".join(metrics) + "."
-            if method:
-                text += f" الطريقة: {method}."
-        else:
-            text = "L9iyam dyal s9i li tsjlo: " + "; ".join(metrics) + "."
-            if method:
-                text += f" Tari9a: {method}."
-        parts.append(text)
-    else:
-        parts.append(_NO_DATA[language])
-    parts.extend(missing_inputs(data, language))
-
-    risk = _risk(data)
-    if risk:
-        risk_messages = {
-            "high": {
-                "en": "Fungal risk is high; monitor the crop.",
-                "fr": "Le risque fongique est élevé ; surveillez la culture.",
-                "ar": "خطر الأمراض الفطرية مرتفع؛ راقب المحصول.",
-                "darija": "Kayn khatar kbir dyal lfetriyat; ra9eb lma7soul.",
-            },
-            "medium": {
-                "en": "Fungal risk is moderate; monitoring is advised.",
-                "fr": "Le risque fongique est modéré ; une surveillance est conseillée.",
-                "ar": "خطر الأمراض الفطرية متوسط؛ يُنصح بالمراقبة.",
-                "darija": "Kayn khatar motawasset dyal lfetriyat; ra9eb lma7soul.",
-            },
-        }
-        if risk in risk_messages:
-            parts.append(risk_messages[risk][language])
-    if _get(data, "spray_blocked") is True:
-        spray = {
-            "en": "Spraying is blocked according to the stored recommendation.",
-            "fr": "La pulvérisation est bloquée selon la recommandation enregistrée.",
-            "ar": "الرش ممنوع حسب التوصية المسجلة.",
-            "darija": "Rach mamnou3 7sab tawsiya li tsjlat.",
-        }
-        parts.append(spray[language])
-    elif _get(data, "spray_blocked") is False:
-        spray = {
-            "en": "The stored recommendation does not block spraying.",
-            "fr": "La recommandation enregistrée ne bloque pas la pulvérisation.",
-            "ar": "التوصية المسجلة لا تمنع الرش.",
-            "darija": "Tawsiya li tsjlat ma katmna3ch rach.",
-        }
-        parts.append(spray[language])
-    return " ".join(parts)
-
-
-def template_texts(payload: dict[str, Any]) -> dict[str, str]:
-    """Build deterministic responses using only numeric values present in state."""
-    return {lang: _template(payload, lang) for lang in LANGUAGES}
-
-
 async def ollama_available() -> bool:
     """Check local Ollama health; answers remain deterministic even when it is healthy."""
     try:
@@ -272,127 +124,77 @@ async def explain(payload: dict[str, Any]) -> dict[str, str]:
     return template_texts(payload)
 
 
-def _language(question: str, language: str | None = None) -> str:
-    override = (language or "").lower().split("-")[0]
-    if override in LANGUAGES:
-        return override
-    if re.search(r"[\u0600-\u06ff]", question):
-        return "ar"
-    if re.search(
-        r"\b(lma|s9i|sqi|doza|wach|chno|3lach|3lash|ach|fin|kifach|dyal|tswira|tsawer|"
-        r"bddl|tbeddel|na9s[ain]*|makaynach)\b", question.lower(),
-    ):
-        return "darija"
-    if re.search(r"\b(why|what|when|how|did|is|missing|unavailable)\b", question.lower()):
-        return "en"
-    if re.search(
-        r"\b(pourquoi|comment|combien|quel|quelle|que|les|des|une|du|mon|manque|manquent|"
-        r"manquantes?|indisponible|variation|changement|eau|irrigation|besoin|risque|"
-        r"maladie|vent|culture|traiter)\b|[àâçéèêëîïôùûüÿœ]",
-        question.lower(),
-    ):
-        return "fr"
-    return "en"
-
-
-def _topic(question: str) -> str:
-    normalized = question.lower()
-    if any(word in normalized for word in (
-        "ndvi", "ndmi", "ndwi", "satellit", "sentinel", "image", "imagery", "radar",
-        "vegetation", "végétation", "satilit", "satlit", "tswira", "tsawer", "تصوير", "صور", "قمر", "أقمار", "مؤشر",
-    )):
-        return "satellite"
-    if any(word in normalized for word in (
-        "missing", "unavailable", "no data", "needs_check", "manqu", "indisponible", "incompl",
-        "vérifier", "ناقص", "مفقود", "غير متاح", "التحقق", "na9s", "makaynach",
-    )):
-        return "missing"
-    if any(
-        word in normalized
-        for word in ("irrig", "water", "eau", "lma", "s9i", "sqi", "سقي", "ماء", "ري")
-    ):
-        return "irrigation"
-    if any(
-        word in normalized
-        for word in ("risk", "risque", "disease", "maladie", "fung", "مرض", "خطر")
-    ):
-        return "disease"
-    if any(
-        word in normalized for word in ("wind", "spray", "vent", "pulv", "traiter", "رش", "ريح")
-    ):
-        return "spray"
-    return "general"
-
-
-# Only translated, qualitative summaries of the local reference pages are
-# allowed in replies. Markdown tables and example measurements stay out.
-_REFERENCES = {
-    "irrigation": ("fao/02_water_balance.md", localized(
-        "Reference (FAO): Effective rain reduces irrigation demand.",
-        "Référence (FAO): La pluie utile réduit le besoin en irrigation.",
-        "المرجع (FAO): تقلل الأمطار الفعالة من الحاجة إلى الري.",
-        "Marja3 (FAO): Chta nafi3a katn9es l7aja l s9i.",
-    )),
-    "disease": ("inra/01_disease_risk.md", localized(
-        "Reference (INRA): Risk factors include temperature, humidity and recent rain.",
-        "Référence (INRA): La température, l’humidité et les pluies récentes influencent le risque.",
-        "المرجع (INRA): تشمل عوامل الخطر الحرارة والرطوبة والأمطار الأخيرة.",
-        "Marja3 (INRA): Skhouniya, rtouba w chta lkhra kay2ettro 3la lkhatar.",
-    )),
-    "spray": ("inra/01_disease_risk.md", localized(
-        "Reference (INRA): Strong wind can prevent spraying.",
-        "Référence (INRA): Un vent fort peut empêcher la pulvérisation.",
-        "المرجع (INRA): قد تمنع الرياح القوية الرش.",
-        "Marja3 (INRA): Rri7 l9wiya t9der tmne3 rrach.",
-    )),
-}
-
-
-def _missing_text(payload: dict, language: str) -> str:
-    parts = missing_inputs(payload, language)
-    analysis = payload.get("satellite_analysis")
-    if isinstance(analysis, dict):
-        parts.extend(missing_inputs(analysis, language))
-    if not payload or payload.keys() == {"satellite_analysis"}:
-        parts.insert(0, _NO_RECOMMENDATION[language])
-    else:
-        if not parts:
-            parts.extend(absent_metrics(payload, language))
-            parts.append(_NO_REASON[language])
-        if payload.get("status") in ("show_dose", "needs_check") and _dose(payload) is None:
-            parts.insert(0, _NO_DATA[language])
-    return " ".join(dict.fromkeys(parts))
-
-
 async def ask_qatra(
     question: str,
     last_payload: dict[str, Any] | None = None,
     language: str | None = None,
+    *, intent: Intent | None = None, context: dict | None = None,
 ) -> dict[str, str]:
     """Unified Ask handler for app and messaging webhooks."""
+    introduction = IntentRouter.detect_introduction(question)
+    if introduction:
+        detected, name = introduction
+        language = IntentRouter.detect_language(question, language or detected)
+        texts = {lang: text.format(name=name) for lang, text in _INTRODUCTION.items()}
+        return {**texts, "language": language, "answer": texts[language], "source": "template",
+                "note": "Local introduction"}
+    language = IntentRouter.detect_language(question, language)
+    topic = intent or IntentRouter.classify(question)
+    if topic in (Intent.GREETING, Intent.CONVERSATION):
+        return await _reply(question, language, _GREETING if topic == Intent.GREETING else _HELP, conversation=True)
     if last_payload is None:
         try:
             last_payload = load_last_stored_state()
         except ValueError:
             last_payload = {}
     payload = last_payload
-    language = _language(question, language)
-    topic = _topic(question)
     if topic == "satellite":
         texts = {lang: satellite_text(payload, lang) for lang in LANGUAGES}
     elif topic == "missing":
         texts = {lang: _missing_text(payload, lang) for lang in LANGUAGES}
     elif not payload or payload.keys() == {"satellite_analysis"}:
         texts = _NO_RECOMMENDATION
+    elif topic == "spray" and (spray := _spray_text(payload)):
+        texts = spray
     else:
-        texts = template_texts(payload)
+        texts = {lang: _template(payload, lang, irrigation_only=topic == "irrigation") for lang in LANGUAGES}
         if topic in _REFERENCES and not missing_inputs(payload, "en"):
             path, summary = _REFERENCES[topic]
             if (knowledge_dir() / path).is_file() and (topic != "irrigation" or _dose(payload) is not None):
                 texts = {lang: f"{text} {summary[lang]}" for lang, text in texts.items()}
+    # Spray restrictions are separate from irrigation. They never enter the
+    # model prompt and cannot be changed by an irrigation explanation.
+    fields = _irrigation_fields(payload, language) if topic == "irrigation" else {}
+    return await _reply(question, language, texts, fields=fields, context=context)
+
+
+async def _reply(
+    question: str, language: str, texts: dict[str, str], *, conversation: bool = False,
+    fields: dict[str, str] | None = None,
+    context: dict | None = None,
+) -> dict[str, str]:
+    source = "template"
+    provider = settings.llm_config.strip().lower()
+    if provider and (conversation or fields):
+        evidence = " ".join(fields) if fields else texts[language]
+        answer = await _llm_rephrase(question, language, evidence, conversation=conversation, context=context)
+        if answer and _valid_draft(answer, fields or {}):
+            answer = re.sub(r"(?<=\w)(?=\[)|(?<=\])(?=\w)", " ", answer)
+            for tag, value in (fields or {}).items():
+                answer = answer.replace(tag, value)
+            if fields:
+                answer = answer[0].upper() + answer[1:]
+            texts = {**texts, language: answer}
+            source = provider
+        else:
+            if answer:
+                telemetry.reject("draft_validation")
+            logger.warning("%s did not return a usable Ask Qatra response; using local fallback", provider)
+            source = "fallback"
     return {
         **texts,
         "language": language,
         "answer": texts[language],
-        "note": "Answered from stored results and qualitative references only.",
+        "source": source,
+        "note": "Conversation" if conversation else "Grounded in stored results and qualitative references.",
     }

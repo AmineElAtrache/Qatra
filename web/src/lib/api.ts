@@ -131,6 +131,41 @@ export async function getSatelliteOverlay(
 
 /** language omitted → the backend detects it from the question. */
 export const askQatra = (token: string, plotId: string, question: string, language?: AskLanguage) =>
+export const askHistory = (token: string, plotId: string) =>
+  call<(Pick<AskAnswer, "answer" | "metric_id" | "helpful"> & { question: string })[]>(
+    `/plots/${encodeURIComponent(plotId)}/ask/history`, {}, token,
+  );
+
+export interface AskSample {
+  time: string;
+  latency_ms: number;
+  source: string;
+  provider: string | null;
+  helpful: boolean | null;
+  attempts: number;
+  retries: number;
+  reported: number;
+  total_tokens: number;
+  reason: string | null;
+}
+
+export const askPerformance = (token: string, plotId: string, days: number) =>
+  call<{ truncated: boolean; samples: AskSample[] }>(
+    `/plots/${encodeURIComponent(plotId)}/ask/performance?days=${days}`, {}, token,
+  );
+
+export const rateAsk = (token: string, plotId: string, metricId: number, helpful: boolean | null) =>
+  call<{ helpful: boolean | null }>(`/plots/${encodeURIComponent(plotId)}/ask/feedback/${metricId}`, {
+    method: "PUT",
+    body: JSON.stringify({ helpful }),
+  }, token);
+
+export const clearAskContext = (token: string, plotId: string) =>
+  call<{ status: string; plot_id: string }>(`/plots/${encodeURIComponent(plotId)}/ask/clear`, {
+    method: "POST",
+  }, token);
+
+export const askQatra = (token: string, plotId: string, question: string) =>
   call<AskAnswer>(`/plots/${encodeURIComponent(plotId)}/ask`, {
     method: "POST",
     body: JSON.stringify(language ? { question, language } : { question }),

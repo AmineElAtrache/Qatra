@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -32,6 +33,11 @@ class Settings(BaseSettings):
     satellite_demo_fallback: bool = False
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.2"
+    llm_config: str = Field(default="local", validation_alias="LLM_config")
+    grok_api: str = ""
+    grok_model: str = "grok-3-mini"
+    api_key_gemini: str = Field(default="", validation_alias="API_KEY_gemini")
+    gemini_model: str = "gemini-2.5-flash"
     knowledge_dir: str = "knowledge"
     last_stored_state_path: str = "artifacts/last_stored_state.json"
     telegram_bot_token: str = ""

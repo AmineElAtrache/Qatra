@@ -18,6 +18,16 @@ export interface SeasonTotals {
   rain_mm: number | null;
   water_advised_mm: number | null;
   water_advised_m3: number | null;
+  /** Final week: completeness. A missing day is counted here, never as 0. */
+  days_elapsed?: number;
+  days_without_record?: number;
+  days_missing_rain?: number;
+  days_with_dose?: number;
+  days_needs_check?: number;
+  /** Water the farmer reported as applied. null = no record (not zero). */
+  water_applied_mm?: number | null;
+  days_with_applied?: number;
+  complete?: boolean;
 }
 export type Risk = "low" | "medium" | "high";
 
@@ -135,8 +145,16 @@ export interface AskSource {
 export type GenerationMode = "llm" | "template";
 
 export interface AskAnswer {
+  metric_id?: number | null;
+  helpful?: boolean | null;
   answer: {
     language: AskLanguage;
+    language: "en" | "fr" | "ar" | "darija";
+    source?: "gemini" | "grok" | "local" | "template" | "fallback";
+    provider?: "gemini" | "grok" | "local" | null;
+    model?: string | null;
+    model_lookup?: boolean | null;
+    evidence?: "stored" | "unavailable" | null;
     answer: string;
     en: string;
     fr: string;

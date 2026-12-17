@@ -2,8 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { BookOpen, CircleAlert, LoaderCircle, MessageCircleQuestion, SendHorizontal } from "lucide-react";
+import Link from "next/link";
+import { CircleAlert, Database, LoaderCircle, MessageCircleQuestion, MessageSquare, SendHorizontal, Sparkles } from "lucide-react";
 import RequireRole from "@/components/ui/RequireRole";
-import { ApiError, askQatra, listPlots } from "@/lib/api";
+import { ApiError, askHistory, askQatra, clearAskContext, listPlots, rateAsk } from "@/lib/api";
 import { withoutDemoPlot } from "@/lib/sample";
 import { useSession } from "@/lib/session";
 import type { AskAnswer, AskLanguage, AskSource, GenerationMode, Plot, Session } from "@/lib/types";
@@ -31,6 +33,8 @@ type Msg = {
   sources?: AskSource[];
   mode?: GenerationMode | null;
   recommendationId?: number | null;
+type Msg = Pick<AskAnswer, "metric_id" | "helpful"> & {
+  id: number; from: "me" | "bot"; text?: string; answer?: AskAnswer["answer"];
 };
 
 export default function AskPage() {
@@ -45,6 +49,7 @@ function Chat({ session }: { session: Session }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [busy, setBusy] = useState(false);
   const [language, setLanguage] = useState<AskLanguage | "">("");
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const end = useRef<HTMLDivElement>(null);
   // State updates are async: a ref blocks a second submit in the same tick (double tap, Enter + click).
@@ -55,14 +60,53 @@ function Chat({ session }: { session: Session }) {
       .then((list) => {
         const live = withoutDemoPlot(list);
         setPlots(live);
-        setPlotId((cur) => (live.some((plot) => plot.public_id === cur) ? cur : live[0]?.public_id ?? ""));
+        const requested = new URLSearchParams(window.location.search).get("plot");
+        setPlotId(cur => live.find(p => p.public_id === (cur || requested))?.public_id ?? live[0]?.public_id ?? "");
       })
       .catch((e) => (e instanceof ApiError && e.status === 401 ? signOut() : setError(e.message)));
   }, [session.token, signOut]);
 
   useEffect(() => {
+    if (!plotId) return;
+    let active = true;
+    setLoading(true);
+    setMsgs([]);
+    askHistory(session.token, plotId)
+      .then((turns) => {
+        if (!active) return;
+        setMsgs(turns.flatMap<Msg>(({ question, answer, metric_id, helpful }, i) => [
+          { id: i * 2, from: "me", text: question },
+          { id: i * 2 + 1, from: "bot", answer, metric_id, helpful },
+        ]));
+      })
+      .catch((e) => {
+        if (!active) return;
+        if (e instanceof ApiError && e.status === 401) signOut();
+        else setError("Impossible de charger la discussion. Actualisez la page.");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [session.token, plotId, signOut]);
+
+  useEffect(() => {
     end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [msgs]);
+
+  async function clearChat() {
+    if (!plotId || busy || loading) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await clearAskContext(session.token, plotId);
+      setMsgs([]);
+      setQ("");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) signOut();
+      else setError("Impossible de réinitialiser la discussion.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function send(question: string) {
     const text = question.trim();
@@ -72,6 +116,7 @@ function Chat({ session }: { session: Session }) {
       return;
     }
     inFlight.current = true;
+    if (!text || !plotId || busy || loading) return;
     setQ("");
     setError(null);
     setMsgs((m) => [...m, { id: Date.now(), from: "me", text }]);
@@ -89,6 +134,11 @@ function Chat({ session }: { session: Session }) {
           recommendationId: out.from_recommendation_id,
         },
       ]);
+      const out = await askQatra(session.token, plotId, text);
+      if (out.answer.source === "fallback") {
+        console.warn("[Ask Qatra] The configured LLM did not return a usable response; using the local grounded fallback.");
+      }
+      setMsgs((m) => [...m, { id: Date.now() + 1, from: "bot", answer: out.answer, metric_id: out.metric_id }]);
     } catch (e) {
       // Give the question back so the farmer can retry without retyping it.
       setQ(text);
@@ -111,6 +161,9 @@ function Chat({ session }: { session: Session }) {
           <h2 style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <MessageCircleQuestion size={20} color="var(--drop)" /> Ask Qatra
           </h2>
+          <Link className="btn btn-sm" href={`/ask/performance?plot=${encodeURIComponent(plotId)}`}>
+            Performances
+          </Link>
           <select
             className="select"
             style={{ width: "auto", minHeight: 36 }}
@@ -118,6 +171,7 @@ function Chat({ session }: { session: Session }) {
             disabled={busy}
             onChange={(e) => {
               setPlotId(e.target.value);
+              setQ("");
               setMsgs([]);
               setError(null);
             }}
@@ -133,6 +187,8 @@ function Chat({ session }: { session: Session }) {
         </div>
         <p className="small muted" style={{ marginTop: -6 }}>
           Les réponses utilisent les derniers résultats enregistrés pour cette parcelle.
+          {" "}Votre nom et vos échanges sont conservés par parcelle jusqu’à « Nouvelle discussion ».
+          {" "}Les 12 derniers échanges peuvent être transmis au modèle IA, avec les réponses agricoles résumées par sujet.
         </p>
         <select
           className="select"
@@ -150,7 +206,7 @@ function Chat({ session }: { session: Session }) {
         </select>
 
         <div className="chat" aria-live="polite">
-          {msgs.length === 0 && (
+          {!loading && msgs.length === 0 && (
             <div className="empty">
               <MessageCircleQuestion size={26} />
               <span className="small">Posez une question sur la recommandation du jour.</span>
@@ -171,6 +227,14 @@ function Chat({ session }: { session: Session }) {
           {busy && (
             <div className="bubble bot" role="status">
               <LoaderCircle className="spin" size={16} /> <span className="small muted">Qatra prépare la réponse…</span>
+                {m.metric_id && <Rating key={m.metric_id} initial={m.helpful ?? null}
+                  token={session.token} plot={plotId} id={m.metric_id} />}
+              </div>
+            ),
+          )}
+          {(busy || loading) && (
+            <div className="bubble bot">
+              <LoaderCircle className="spin" size={16} />
             </div>
           )}
           <div ref={end} />
@@ -184,8 +248,11 @@ function Chat({ session }: { session: Session }) {
         )}
 
         <div className="suggestions">
+          <button type="button" className="chip" onClick={clearChat} disabled={busy || loading || !plotId}>
+            Nouvelle discussion
+          </button>
           {SUGGESTIONS.map((s) => (
-            <button key={s} className="chip" onClick={() => send(s)} disabled={busy || !plotId}>
+            <button key={s} className="chip" onClick={() => send(s)} disabled={busy || loading || !plotId}>
               {s}
             </button>
           ))}
@@ -201,18 +268,47 @@ function Chat({ session }: { session: Session }) {
           <input
             className="input"
             placeholder="Votre question en darija, français, arabe ou anglais"
+            maxLength={2000}
             value={q}
             maxLength={1000}
             disabled={busy}
             onChange={(e) => setQ(e.target.value)}
             aria-label="Votre question"
           />
-          <button className="btn btn-primary" type="submit" disabled={busy || !q.trim() || !plotId} aria-label="Envoyer">
+          <button className="btn btn-primary" type="submit" disabled={busy || loading || !q.trim() || !plotId} aria-label="Envoyer">
             <SendHorizontal size={17} />
           </button>
         </form>
       </section>
     </main>
+  );
+}
+
+function Rating({ token, plot, id, initial }: { token: string; plot: string; id: number; initial: boolean | null }) {
+  const [value, setValue] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function vote(choice: boolean) {
+    setSaving(true);
+    setFailed(false);
+    try {
+      setValue((await rateAsk(token, plot, id, choice === value ? null : choice)).helpful);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="ask-rating" role="group" aria-label="Cette réponse vous a-t-elle aidé ?">
+      {[true, false].map(choice => (
+        <button type="button" key={String(choice)} className="chip" aria-pressed={value === choice}
+          disabled={saving} onClick={() => vote(choice)}>
+          {value === choice ? "✓ " : ""}{choice ? "Utile" : "Pas utile"}
+        </button>
+      ))}
+      {failed && <span role="alert">Avis non enregistré</span>}
+    </div>
   );
 }
 
@@ -231,6 +327,7 @@ function Reply({ result }: { result: AskAnswer["answer"] }) {
         <summary className="small">Autres langues</summary>
         {languages.filter((lang) => lang !== result.language).map(paragraph)}
       </details>
+      <AnswerSource result={result} />
     </>
   );
 }
@@ -265,5 +362,31 @@ function Provenance({ msg }: { msg: Msg }) {
         </details>
       )}
     </div>
+const providerNames = { gemini: "Gemini", grok: "Grok", local: "Ollama" };
+
+function AnswerSource({ result }: { result: AskAnswer["answer"] }) {
+  const { source, provider, model, model_lookup: lookup, evidence } = result;
+  const generated = source === "gemini" || source === "grok" || source === "local";
+  const engine = provider ?? (generated ? source : null);
+  const name = engine ? providerNames[engine] : null;
+  const label = model?.startsWith("gemini-")
+    ? model.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ")
+    : model && name ? `${name} (${model})` : name;
+  const fallback = source === "fallback";
+  const Icon = fallback ? CircleAlert : evidence === "stored" ? Database : generated ? Sparkles : MessageSquare;
+  const color = fallback ? "amber" : evidence === "stored" ? "water" : generated ? "leaf" : "ink-2";
+  const parts = [];
+  if (lookup && label && !generated) parts.push(`Question interprétée par ${label}`);
+  if (fallback) parts.push(label ? `Réponse de secours (${label})` : "Réponse de secours");
+  else if (generated) parts.push(label);
+  else if (source === "template") parts.push("Réponse locale");
+  else parts.push("Source inconnue");
+  if (evidence === "stored") parts.push("Données enregistrées");
+  if (evidence === "unavailable") parts.push("Données indisponibles");
+  return (
+    <small className="answer-source" title={fallback ? "Le modèle n’a pas fourni de réponse exploitable." : undefined}>
+      <Icon size={14} color={`var(--${color})`} aria-hidden="true" />
+      {parts.join(" · ")}
+    </small>
   );
 }
