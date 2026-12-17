@@ -896,6 +896,29 @@ textarea {
   background: repeating-linear-gradient(135deg, #e6c27a 0 4px, #f3dcae 4px 8px);
 }
 
+/* Dated list under the chart: the bars' dates are only in tooltips. */
+.history-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  border-top: 1px solid var(--line, #e5e7eb);
+}
+
+.history-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line, #e5e7eb);
+}
+
+.today-computed {
+  margin: -6px 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* ---------- Auth ---------- */
 
 .auth {
