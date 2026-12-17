@@ -20,6 +20,26 @@ def test_followup_reads_fresh_evidence_and_never_sends_history(monkeypatch):
     assert "0.26" not in str(model.await_args) and "0.54" not in str(model.await_args)
 
 
+def test_pasted_followup_keeps_irrigation_and_refreshes_dose(monkeypatch):
+    monkeypatch.setattr(explain.settings, "llm_config", "")
+    session = orchestrator.AskOrchestrator("A", 7)
+    payload = {"status": "show_dose", "gross_irrigation_mm": 2.35}
+    asyncio.run(session.ask("- Pourquoi cette dose aujourd’hui ?", payload=payload))
+    payload["gross_irrigation_mm"] = 3.45
+    reply = asyncio.run(session.ask("- Pourquoi ?", payload=payload))
+    assert reply.language == "fr" and "3.45" in reply.answer and "2.35" not in reply.answer
+
+
+def test_greeting_with_introduction_stays_local_in_all_languages(monkeypatch):
+    monkeypatch.setattr(explain.settings, "llm_config", "gemini")
+    model = AsyncMock()
+    monkeypatch.setattr(explain, "_llm_rephrase", model)
+    session = orchestrator.AskOrchestrator("A", 7)
+    reply = asyncio.run(session.ask("- Hi, my name is Zakaria"))
+    model.assert_not_awaited()
+    assert all("Zakaria" in reply.raw_response[lang] for lang in ("en", "fr", "darija", "ar"))
+
+
 def test_sessions_isolate_owner_and_plot_and_expire(monkeypatch):
     monkeypatch.setattr(orchestrator, "_sessions", orchestrator.OrderedDict())
     monkeypatch.setattr(orchestrator, "_MAX_SESSIONS", 2)

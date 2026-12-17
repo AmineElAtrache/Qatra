@@ -44,6 +44,11 @@ _PRIORITY = (Intent.SATELLITE, Intent.MISSING, Intent.DISEASE, Intent.SPRAY,
 
 class IntentRouter:
     @staticmethod
+    def clean_question(question: str) -> str:
+        """Ignore a pasted list marker while preserving signed values and names."""
+        return re.sub(r"^[-–—•*]\s+", "", question.strip())
+
+    @staticmethod
     def detect_language(question: str, override: str | None = None) -> str:
         override = (override or "").lower().split("-")[0]
         if override in LANGUAGES:
@@ -75,14 +80,15 @@ class IntentRouter:
     @staticmethod
     def detect_greeting(question: str) -> str | None:
         # Only a standalone greeting may bypass a substantive question.
-        text = " ".join(question.casefold().split()).strip(" !?.،,؟👋")
+        text = " ".join(IntentRouter.clean_question(question).casefold().split()).strip(" !?.،,؟👋")
         text = text.removesuffix(" qatra").rstrip(" !،,")
         return next((lang for lang, phrases in GREETINGS.items() if text in phrases), None)
 
     @staticmethod
     def detect_introduction(question: str) -> tuple[str, str] | None:
         """Keep a standalone introduction local. Never treat a name as plot evidence."""
-        text = " ".join(question.replace("’", "'").split()).rstrip("!.,،")
+        text = " ".join(IntentRouter.clean_question(question).replace("’", "'").split()).rstrip("!.,،")
+        text = re.sub(r"^(?:hi|hello|hey|bonjour|salut|salam|مرحبا|سلام)[,،! ]+\s*", "", text, flags=re.I)
         for prefix, language in NAME_PREFIXES.items():
             if text.casefold().startswith(prefix + " "):
                 name = text[len(prefix) + 1:]

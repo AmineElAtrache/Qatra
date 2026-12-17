@@ -38,7 +38,7 @@ class AskOrchestrator:
         self, question: str, language: str | None = None, payload: dict[str, Any] | None = None,
         *, recommendation_id: int | None = None,
     ) -> AskResult:
-        question = question.strip()
+        question = IntentRouter.clean_question(question)
         if not question:
             raise ValueError("Empty question")
         topic = IntentRouter.classify(question)
