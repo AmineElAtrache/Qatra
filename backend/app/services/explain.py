@@ -16,6 +16,7 @@ from agent_ai_ask.core.messages import GREETING as _GREETING, INTRODUCTION as _I
 from agent_ai_ask.core.models import LANGUAGES, Intent
 from agent_ai_ask.core.routing import IntentRouter
 from app.services.ask.providers import _llm_rephrase, _numbers, _valid_draft
+from app.services.ask import telemetry
 from app.services.ask.templates import (
     _NO_RECOMMENDATION, _REFERENCES, _dose, _irrigation_fields,
     _missing_text, _spray_text, _template, template_texts,
@@ -186,6 +187,8 @@ async def _reply(
             texts = {**texts, language: answer}
             source = provider
         else:
+            if answer:
+                telemetry.reject("draft_validation")
             logger.warning("%s did not return a usable Ask Qatra response; using local fallback", provider)
             source = "fallback"
     return {

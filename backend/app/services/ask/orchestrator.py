@@ -8,6 +8,7 @@ from agent_ai_ask.core.models import AskResult, Intent
 from agent_ai_ask.core.routing import IntentRouter
 
 from app.services import explain
+from app.services.ask import telemetry
 from app.services.ask.dialogue import WINDOW, decode, exchange, redact
 from app.services.ask.memory import recall
 
@@ -74,6 +75,8 @@ class AskOrchestrator:
                     redact(question, self.name), detected, "", conversation=True, context=context,
                 )
                 decision = decode(raw, self.name, lang, provider)
+                if raw and decision is None:
+                    telemetry.reject("dialogue_validation")
             if isinstance(decision, tuple):
                 topic, lang = decision
                 model_lookup = True

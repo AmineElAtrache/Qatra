@@ -8,6 +8,7 @@ import re
 import httpx
 
 from app.core.config import settings
+from app.services.ask import telemetry
 
 logger = logging.getLogger(__name__)
 _GROK_API_URL = "https://api.x.ai/v1/chat/completions"
@@ -18,7 +19,8 @@ async def _request_draft(
     client: httpx.AsyncClient, provider: str, url: str, headers: dict, body: dict,
 ) -> dict:
     """Retry transient cloud failures once within the CLI's 30-second timeout."""
-    async def post() -> dict:
+    async def post(retry=False) -> dict:
+        telemetry.attempt(retry)
         response = await client.post(url, headers=headers, json=body)
         response.raise_for_status()
         return response.json()
@@ -35,7 +37,7 @@ async def _request_draft(
             pass
         logger.warning("Retrying transient %s failure once", provider)
         await asyncio.sleep(0.5)
-        return await post()
+        return await post(retry=True)
 
 
 def _numbers(text: str) -> set[str]:
@@ -61,12 +63,15 @@ async def _llm_rephrase(
         return None
 
     if provider not in {"gemini", "grok", "local"}:
+        telemetry.reject("configuration")
         logger.warning("Unsupported LLM_config value; using deterministic answer")
         return None
     if provider == "gemini" and not settings.api_key_gemini:
+        telemetry.reject("configuration")
         logger.warning("Gemini is selected but API_KEY_gemini is not configured")
         return None
     if provider == "grok" and not settings.grok_api:
+        telemetry.reject("configuration")
         logger.warning("Grok is selected but GROK_API is not configured")
         return None
 
@@ -173,10 +178,12 @@ async def _llm_rephrase(
         timeout = 60.0 if provider == "local" else 12.0
         async with httpx.AsyncClient(timeout=timeout) as client:
             result = await _request_draft(client, provider, url, headers, request_body)
+            telemetry.usage(provider, result)
             if provider == "gemini":
                 candidate = result["candidates"][0]
                 finish_reason = candidate.get("finishReason", "STOP")
                 if finish_reason != "STOP":
+                    telemetry.reject("incomplete")
                     logger.warning("Gemini response finished with reason %s", finish_reason)
                     return None
                 parts = candidate["content"]["parts"]
@@ -194,14 +201,18 @@ async def _llm_rephrase(
                 # Validate each localized string after JSON decoding.
                 return answer
             if not measurement_free(answer, language):
+                telemetry.reject("measurement")
                 logger.warning("%s answer included a numeric value outside grounded evidence", provider)
                 return None
             return answer
     except httpx.HTTPStatusError as exc:
+        telemetry.reject(f"http_{exc.response.status_code}")
         logger.warning("%s request returned HTTP %s", provider, exc.response.status_code)
     except (httpx.HTTPError, TimeoutError) as exc:
+        telemetry.reject("timeout" if isinstance(exc, (httpx.TimeoutException, TimeoutError)) else "network")
         logger.warning("%s request failed: %s", provider, type(exc).__name__)
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        telemetry.reject("invalid_response")
         logger.warning("%s response was invalid: %s", provider, type(exc).__name__)
     return None
 
