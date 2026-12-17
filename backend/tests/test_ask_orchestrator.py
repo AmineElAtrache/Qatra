@@ -97,6 +97,8 @@ def test_dialogue_resolves_indirect_reference_with_fresh_evidence(monkeypatch):
     assert reply.source == "gemini" and "Lina" in reply.answer
     result = asyncio.run(session.ask("Check that again", payload={"ndvi": 0.54}))
     assert "0.54" in result.answer and "0.99" not in result.answer
+    assert result.source == "template" and result.raw_response["model_lookup"] is True
+    assert result.raw_response["provider"] == "gemini" and result.raw_response["evidence"] == "stored"
     prompt = str(model.await_args.kwargs["context"])
     assert "We talked about satellite readings" in prompt
     assert all(value not in prompt for value in ("Lina", "0.26", "0.54", "0.88"))
@@ -110,6 +112,8 @@ def test_bad_translation_rejects_entire_dialogue(monkeypatch):
     asyncio.run(session.ask("My name is Lina"))
     reply = asyncio.run(session.ask("What is my name?"))
     assert reply.source == "fallback" and "Lina" in reply.answer
+    assert reply.raw_response["provider"] == "gemini" and reply.raw_response["model_lookup"] is False
+    assert "evidence" not in reply.raw_response
     assert "99" not in str(reply.raw_response)
 
 

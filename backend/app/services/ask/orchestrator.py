@@ -62,6 +62,7 @@ class AskOrchestrator:
             lang = lang or self.last_language
 
         provider = explain.settings.llm_config.strip().lower()
+        model_lookup = False
         context = {"name_available": bool(self.name), "recent_turns": list(self.history),
                    "last_plot_topic": self.last_topic}
         reply = recall(question, lang, self.name, self.questions) if not self.history else None
@@ -75,6 +76,7 @@ class AskOrchestrator:
                 decision = decode(raw, self.name, lang, provider)
             if isinstance(decision, tuple):
                 topic, lang = decision
+                model_lookup = True
             elif decision:
                 reply = decision
             else:
@@ -91,6 +93,20 @@ class AskOrchestrator:
                 last_payload=payload or {}, language=lang, intent=topic,
                 context=context if drafting else None,
             )
+        # Persist attribution with the reply. A model may select a lookup even
+        # when the final wording comes entirely from the local renderer.
+        if model_lookup or reply["source"] != "template":
+            models = {"gemini": explain.settings.gemini_model.removeprefix("models/"),
+                      "grok": explain.settings.grok_model, "local": explain.settings.ollama_model}
+            if provider in models:
+                reply["provider"] = provider
+                reply["model"] = models[provider]
+        reply["model_lookup"] = model_lookup
+        if topic not in (Intent.INTRODUCTION, Intent.GREETING, Intent.CONVERSATION):
+            available = bool(payload) and (
+                topic in (Intent.SATELLITE, Intent.MISSING) or bool(payload.keys() - {"satellite_analysis"})
+            )
+            reply["evidence"] = "stored" if available else "unavailable"
         self.remember(original, topic, reply["language"], reply)
         return AskResult(
             answer=reply["answer"], language=reply["language"], source=reply["source"],

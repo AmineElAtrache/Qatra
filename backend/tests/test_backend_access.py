@@ -137,6 +137,7 @@ def test_manual_recommendation_passes_polygon_and_stores_row(setup, monkeypatch)
 
 
 def test_ask_reports_model_source_and_renders_plot_values_locally(setup, monkeypatch):
+    monkeypatch.setattr(settings, "gemini_model", "models/gemini-test")
     client, users, factory = setup
     state = {"status": "show_dose", "display_dose": 2.75, "spray_blocked": True}
     with factory() as db:
@@ -155,6 +156,11 @@ def test_ask_reports_model_source_and_renders_plot_values_locally(setup, monkeyp
     assert "dose brute" in result["fr"] and "2.75 mm" in result["fr"]
     assert "2.75" not in str(model.await_args_list)
     assert model.await_args.args[2] == "[DOSE]"
+    monkeypatch.setattr(settings, "gemini_model", "models/different-model")
+    chat, dose = client.get(route + "/history", headers=headers(users[0])).json()
+    assert chat["answer"]["model"] == "gemini-test" and chat["answer"]["evidence"] is None
+    assert dose["answer"]["provider"] == "gemini" and dose["answer"]["evidence"] == "stored"
+    assert dose["answer"]["model_lookup"] is False
 
 
 def test_ask_uses_authorized_plot_payload_even_if_snapshot_changes(setup, monkeypatch):
@@ -188,6 +194,7 @@ def test_agent_context_is_scoped_and_clearable(setup):
     answer = response["answer"]
     assert all("0.44" in answer[key] for key in ("fr", "ar", "en", "darija"))
     assert answer["language"] == "fr" and answer["answer"] == answer["fr"]
+    assert answer["provider"] is None and answer["evidence"] == "stored"
     independent = client.post(route, headers=owner, json={"question": "Why?", "use_context": False})
     assert "0.44" not in independent.text
     assert client.post(route + "/clear", headers=headers(users[1])).status_code == 404

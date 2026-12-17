@@ -36,6 +36,10 @@ class LocalizedAnswer(BaseModel):
     language: str
     source: str
     note: str
+    provider: Literal["gemini", "grok", "local"] | None = None
+    model: str | None = None
+    model_lookup: bool | None = None
+    evidence: Literal["stored", "unavailable"] | None = None
 
 
 class AskOut(BaseModel):
