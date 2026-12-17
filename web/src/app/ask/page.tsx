@@ -137,6 +137,7 @@ function Chat({ session }: { session: Session }) {
         <p className="small muted" style={{ marginTop: -6 }}>
           Les réponses utilisent les derniers résultats enregistrés pour cette parcelle.
           {" "}Votre nom et vos échanges sont conservés par parcelle jusqu’à « Nouvelle discussion ».
+          {" "}Les 12 derniers échanges peuvent être transmis au modèle IA, avec les réponses agricoles résumées par sujet.
         </p>
 
         <div className="chat" aria-live="polite">

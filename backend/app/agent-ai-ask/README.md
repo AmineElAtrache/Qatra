@@ -38,9 +38,12 @@ Elle conserve les questions, les réponses multilingues, le sujet et la langue
 jusqu’à la suppression de la discussion, y compris après un redémarrage.
 Le client web recharge les échanges avec `GET /api/v1/plots/{public_id}/ask/history`.
 Le nom vient de la dernière présentation explicite dans la discussion.
-« Quel est mon nom ? » et « Mes questions précédentes » sont traitées localement
-par [memory.py](../services/ask/memory.py). Le serveur ne joint ni l’historique
-ni le nom mémorisé au prompt. Les relances utilisent les résultats actuels.
+Pour la conversation et les explications d’irrigation, le fournisseur configuré
+peut recevoir les 12 derniers échanges, limités à 600 caractères par message.
+[dialogue.py](../services/ask/dialogue.py) remplace le nom reconnu par `[NAME]`
+et les réponses agronomiques par leur sujet. Le texte libre peut contenir
+des informations personnelles. Le rappel local dans [memory.py](../services/ask/memory.py)
+reste disponible en cas d’échec du modèle. Les relances utilisent les résultats actuels.
 Le mode lot utilise `use_context=false` et ne lit ni ne modifie cette mémoire.
 Le bouton **Nouvelle discussion** et la commande interactive `clear` appellent
 `POST /api/v1/plots/{public_id}/ask/clear` sans supprimer les recommandations.
@@ -68,10 +71,9 @@ plot data, provider selection, answer grounding and fallbacks:
 - Provider and application settings: [`../core/config.py`](../core/config.py)
 - Farmer chat UI: [`../../../web/src/app/ask/page.tsx`](../../../web/src/app/ask/page.tsx)
 
-Ask Qatra is a deterministic application service with optional LLM wording
-support, not an autonomous agent that calculates agronomic recommendations.
-The recommendation engine supplies the facts; Ask explains saved facts and
-never runs a new irrigation calculation.
+Ask Qatra uses the configured model to interpret conversation history and
+draft responses. The recommendation engine supplies the facts. Ask never
+runs a new irrigation calculation.
 
 ## CLI client
 
@@ -121,10 +123,10 @@ sequenceDiagram
     API->>Ask: Question, language, plot-specific evidence
     Ask->>Ask: Detect language and classify intent
     alt Greeting or general conversation
-        Ask->>LLM: Question and help scope, without plot facts
-        LLM-->>Ask: Short conversational draft
+        Ask->>LLM: Question and recent dialogue, with plot replies reduced to topics
+        LLM-->>Ask: Multilingual chat or topic lookup
     else Eligible irrigation explanation
-        Ask->>LLM: Question and allowed placeholders only
+        Ask->>LLM: Question, recent dialogue and allowed placeholders
         LLM-->>Ask: Draft containing those placeholders
         Ask->>Ask: Validate draft and insert saved values locally
     else Other plot question
@@ -170,9 +172,10 @@ credentials and model settings are read from application settings:
 
 The model is not given authority to create agronomic facts:
 
-- For conversation, the prompt contains no plot facts or measurements.
-- For an eligible irrigation explanation, the model receives only permitted
-  placeholders such as `[DOSE]` and `[ETC]`, not their saved values.
+- A contextual chat response must pass checks in all four languages. A lookup
+  selects a supported topic. The backend ignores any model-supplied lookup values.
+- For an eligible irrigation explanation, the model receives permitted
+  placeholders such as `[DOSE]` and `[ETC]`. The saved values stay on the server.
 - The backend rejects drafts with missing, duplicated or unknown placeholders
   and rejects generated numbers or units. It then substitutes saved values
   and localized labels itself.
@@ -181,8 +184,8 @@ The model is not given authority to create agronomic facts:
 - Satellite changes are described from stored comparison fields; Ask does not
   calculate a difference, infer crop stress or invent missing observations.
 
-Other intents remain template-based even when an LLM is configured. The model
-only rephrases selected cases; it does not produce all translations.
+The source identifies the final answer renderer. A model-routed satellite
+lookup returns a template because the server renders the stored readings.
 
 ## Provider failures and fallbacks
 
