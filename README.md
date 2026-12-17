@@ -1,6 +1,114 @@
 # Qatra
 
-Current integrated implementation: [full architecture, technologies, APIs and deployment](docs/ARCHITECTURE.md) (5 November 2026).
+## Final delivery — team handoff (17 December 2026)
+
+**Start here:** [full final-week tasks, model specification, acceptance criteria and daily schedule](docs/FINAL-WEEK-TASKS-AND-MODELS.md).
+Each seat owns its checklist below. Open a focused PR against `mvp`, have
+another seat review it, and attach test results and reproduction steps.
+Checkboxes represent remaining work, not completed features.
+
+### Current implementation
+
+- Public accueil, login/registration, farmer and advisor workspaces.
+- Parcel creation and owner-scoped editing APIs; deterministic irrigation
+  calculations, stored history, validation warnings and season summaries.
+- Satellite observations, analysis workspace and authenticated map layers.
+  Live availability depends on credentials, project permissions and image quality.
+- Ask Qatra currently uses deterministic grounded multilingual answers. Ollama
+  configuration exists, but Qwen generation and BM25 integration are remaining work.
+- In-app notifications and browser speech exist. Full multi-user messaging and
+  server-generated voice notes are not final-release commitments.
+
+### Remaining — Backend (your seat)
+
+- [x] Fix local CORS for localhost/127.0.0.1 on ports 3000/3001; six regression cases cover accepted local origins and rejected unrelated sites (`backend/tests/test_cors.py`).
+- [ ] Run parcel edit, geometry, ownership, advisor and stale-analysis regression checks.
+- [ ] Verify clean-database migrations, repeatable startup and credential mounts.
+- [ ] Agree the Ask API response with Explanation and Interface; retain existing fields.
+- [ ] Add bounded model requests, timeouts, concurrency and reliable template fallback.
+- [ ] Verify model connectivity from Docker and prevent cross-user context leakage.
+- [ ] Integrate reviewed PRs, collect final checks and record the release commit.
+
+### Remaining — Satellite
+
+- [ ] Resolve and verify Earth Engine account/project access on the demo machine.
+- [ ] Demonstrate real parcel NDVI/NDMI, image dates and quality metadata.
+- [ ] Verify compatible two-date comparisons and authorized overlays in the workspace.
+- [ ] Test missing/cloudy/stale imagery and invalid or stale layer requests.
+- [ ] Give Explanation reviewed report examples and interpretation limits.
+
+### Remaining — Agronomy
+
+- [ ] Audit missing rainfall, ET0, zero values and dose-display eligibility together.
+- [ ] Verify formulas, units, efficiency, repeatability and seasonal completeness.
+- [ ] Test missing/stale inputs, unknown stage/method and spraying restrictions.
+- [ ] Review satellite-change wording and AI answers for scientific correctness.
+- [ ] Distinguish estimated need/advised water from actual measured consumption.
+
+### Remaining — Explanation / AI
+
+- [ ] Benchmark and integrate pretrained `qwen3:8b` through Ollama into Ask Qatra.
+- [ ] Add BM25 retrieval over reviewed FAO/INRA Markdown with source IDs.
+- [ ] Ground prompts only in authorized stored facts, quality states and passages.
+- [ ] Validate output/source IDs and retain templates for offline/timeout/rejection.
+- [ ] Evaluate at least 30 reviewed multilingual cases, including unsafe/unsupported requests.
+- [ ] Record latency, model version, reviewer results and fallback behavior.
+
+### Remaining — Interface
+
+- [ ] Finish end-to-end parcel editing and explicit recalculation after saving.
+- [ ] Verify satellite workspace dates, comparisons, quality states and all available layers.
+- [ ] Surface API failures and stale analysis; do not silently show empty results.
+- [ ] Connect AI answer/source/fallback metadata once the API shape is agreed.
+- [ ] Verify languages, mobile layout, loading/empty states, history dates and advisor flow.
+
+### Model scope for this release
+
+| Component | Final-week scope | Owner |
+| --- | --- | --- |
+| Qwen3-8B / Ollama | Pretrained inference, authorized context, evaluated explanations | Explanation + Backend |
+| BM25 | Retrieve relevant FAO/INRA notes; no embedding model needed | Explanation |
+| FAO-56 | Existing deterministic calculations remain authoritative | Agronomy |
+| NDVI/NDMI | Real observations and changes; no automatic stress diagnosis | Satellite |
+| CatBoost / Prithvi | Deferred experiments, not release dependencies | Satellite + Agronomy later |
+
+No fine-tuning is required this week. It is a form of training and needs its
+own examples and evaluation. If Qwen quality or latency is unacceptable by
+Day 4, release the working template path and label model generation experimental.
+
+### Before merging the final release
+
+- [ ] Farmer: register, draw, edit, calculate, inspect history and ask a question.
+- [ ] Advisor: assigned parcel visible; other farmers' private parcels inaccessible.
+- [ ] Show successful calculation and honest `needs_check`; label fixtures as examples.
+- [ ] Show real satellite data or a clear provider/quality reason for missing data.
+- [ ] Stop Ollama and demonstrate Ask fallback without breaking calculations.
+- [ ] Backend suite, frontend production build and CI checks pass.
+- [ ] Test installation on a second machine using its owner's credentials.
+- [ ] Publish the release commit, known limitations and demo instructions.
+
+Run checks from the appropriate directory:
+
+```text
+cd backend
+python -m pytest -q
+```
+
+```text
+cd web
+npm ci
+npm run build
+```
+
+Follow the [Earth Engine startup guide](docs/satellite-earth-engine.md) for live
+imagery. Credentials, `.env` and local databases do not transfer through Git.
+`make up` preserves the GEE override when configured; bare `docker compose up`
+does not automatically select the specially named GEE override file.
+
+The remaining sections describe the original product vision and project
+background; they must not be read as proof that every planned feature exists.
+The [architecture snapshot](docs/ARCHITECTURE.md) is historical and must be
+updated by the final-release owner after checking the integrated code.
 
 Documentation de soutenance, en français : [docs/Qatra-Documentation.pdf](docs/Qatra-Documentation.pdf).
 
@@ -14,7 +122,9 @@ A farmer draws a plot. Each day the system produces three outputs for that plot:
 
 The farmer reads this on a phone website and via Telegram or a web notification, as text and as a Darija voice note. An advisor sees the same plots on a dashboard: vigor, who to visit, and the season’s water total.
 
-The language model explains numbers that code has already computed. It writes Darija, French, and Arabic. The dose, the index, and the spray rate stay in the agronomic code.
+The planned language-model integration will explain numbers that code has
+already computed. Current answers use deterministic multilingual templates.
+The dose, the index, and the spray rate stay in the agronomic code.
 
 Five people build it, at the same level. Module M352, Advanced AI Engineering.
 
