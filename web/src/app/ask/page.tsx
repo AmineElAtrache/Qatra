@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CircleAlert, LoaderCircle, MessageCircleQuestion, SendHorizontal } from "lucide-react";
+import { CircleAlert, Database, LoaderCircle, MessageCircleQuestion, MessageSquare, SendHorizontal, Sparkles } from "lucide-react";
 import RequireRole from "@/components/ui/RequireRole";
 import { ApiError, askHistory, askQatra, clearAskContext, listPlots } from "@/lib/api";
 import { withoutDemoPlot } from "@/lib/sample";
@@ -223,6 +223,36 @@ function Reply({ result }: { result: AskAnswer["answer"] }) {
         <summary className="small">Autres langues</summary>
         {languages.filter((lang) => lang !== result.language).map(paragraph)}
       </details>
+      <AnswerSource result={result} />
     </>
+  );
+}
+
+const providerNames = { gemini: "Gemini", grok: "Grok", local: "Ollama" };
+
+function AnswerSource({ result }: { result: AskAnswer["answer"] }) {
+  const { source, provider, model, model_lookup: lookup, evidence } = result;
+  const generated = source === "gemini" || source === "grok" || source === "local";
+  const engine = provider ?? (generated ? source : null);
+  const name = engine ? providerNames[engine] : null;
+  const label = model?.startsWith("gemini-")
+    ? model.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ")
+    : model && name ? `${name} (${model})` : name;
+  const fallback = source === "fallback";
+  const Icon = fallback ? CircleAlert : evidence === "stored" ? Database : generated ? Sparkles : MessageSquare;
+  const color = fallback ? "amber" : evidence === "stored" ? "water" : generated ? "leaf" : "ink-2";
+  const parts = [];
+  if (lookup && label && !generated) parts.push(`Question interprétée par ${label}`);
+  if (fallback) parts.push(label ? `Réponse de secours (${label})` : "Réponse de secours");
+  else if (generated) parts.push(label);
+  else if (source === "template") parts.push("Réponse locale");
+  else parts.push("Source inconnue");
+  if (evidence === "stored") parts.push("Données enregistrées");
+  if (evidence === "unavailable") parts.push("Données indisponibles");
+  return (
+    <small className="answer-source" title={fallback ? "Le modèle n’a pas fourni de réponse exploitable." : undefined}>
+      <Icon size={14} color={`var(--${color})`} aria-hidden="true" />
+      {parts.join(" · ")}
+    </small>
   );
 }

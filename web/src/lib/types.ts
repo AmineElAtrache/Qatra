@@ -115,6 +115,10 @@ export interface AskAnswer {
   answer: {
     language: "en" | "fr" | "ar" | "darija";
     source?: "gemini" | "grok" | "local" | "template" | "fallback";
+    provider?: "gemini" | "grok" | "local" | null;
+    model?: string | null;
+    model_lookup?: boolean | null;
+    evidence?: "stored" | "unavailable" | null;
     answer: string;
     en: string;
     fr: string;
