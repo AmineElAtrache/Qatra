@@ -197,6 +197,35 @@ def test_agent_context_is_scoped_and_clearable(setup):
     assert "0.44" not in client.post(route, headers=owner, json={"question": "Why?"}).text
 
 
+def test_private_ask_history_and_reset(setup):
+    client, users, factory = setup
+    route = "/api/v1/plots/MA-001/ask"
+    owner = headers(users[0])
+    with factory() as db:
+        db.add(Plot(public_id="SECOND", owner_id=users[0].id))
+        db.commit()
+
+    def ask(question, path=route, context=True):
+        response = client.post(path, headers=owner, json={"question": question, "use_context": context})
+        return response.json()["answer"]["answer"]
+
+    ask("My name is Zakaria")
+    ask("NDVI?")
+    assert "NDVI?" in ask("What was my last question?")
+    assert "Zakaria" in ask("Quel est mon nom ?")
+    assert "NDVI?" in ask("Mes questions précédentes")
+    assert "Zakaria" not in ask("What is my name?", context=False)
+    assert "Zakaria" not in ask("What is my name?", "/api/v1/plots/SECOND/ask")
+    assert client.get(route + "/history", headers=headers(users[1])).status_code == 404
+    history = client.get(route + "/history", headers=owner).json()
+    assert len(history) == 5 and history[1]["question"] == "NDVI?"
+    assert "Zakaria" in history[3]["answer"]["fr"]
+    assert client.post(route + "/clear", headers=owner).status_code == 200
+    assert client.get(route + "/history", headers=owner).json() == []
+    assert "Zakaria" not in ask("What is my name?")
+    assert "NDVI?" not in ask("What did I ask earlier?")
+
+
 def test_cli_reads_multilingual_api_response(setup):
     from agent_ai_ask import ask_qatra_async
 

@@ -52,17 +52,29 @@ def test_darija_watering_respects_stored_decision(monkeypatch):
     assert "Ma kaynach doza" in reply.answer and "2.35" not in reply.answer
 
 
-def test_sessions_isolate_owner_and_plot_and_expire(monkeypatch):
-    monkeypatch.setattr(orchestrator, "_sessions", orchestrator.OrderedDict())
-    monkeypatch.setattr(orchestrator, "_MAX_SESSIONS", 2)
-    get = orchestrator.get_or_create_orchestrator
-    one = get(1, "A")
-    assert get(1, "A") is one
-    assert get(2, "A") is not one and get(1, "B") is not one
-    assert len(orchestrator._sessions) == 2 and get(1, "A") is not one
-    current = get(1, "A")
-    current.last_used -= orchestrator._TTL_SECONDS
-    assert get(1, "A") is not current
+def test_local_memory_survives_small_talk_without_sending_history(monkeypatch):
+    monkeypatch.setattr(explain.settings, "llm_config", "gemini")
+    model = AsyncMock(return_value="How can I help?")
+    monkeypatch.setattr(explain, "_llm_rephrase", model)
+    session = orchestrator.AskOrchestrator("A", 7)
+
+    def ask(question):
+        return asyncio.run(session.ask(question, payload={"ndvi": 0.38}))
+
+    ask("Hi, my name is Zakaria")
+    ask("NDVI?")
+    assert "Zakaria" in ask("Can you help me?").answer
+    for question, language in [("What's my name?", "en"), ("Comment je m’appelle ?", "fr"),
+                               ("ما اسمي؟", "ar"), ("Chno smiti?", "darija")]:
+        reply = ask(question)
+        assert reply.language == language and "Zakaria" in reply.answer
+    assert "0.38" in ask("Pourquoi ?").answer
+    model.assert_awaited_once()
+    assert "Zakaria" not in str(model.await_args) and "NDVI" not in str(model.await_args)
+    ask("Je m'appelle Leila")
+    assert "Leila" in ask("What is my name?").answer
+    session.clear_context()
+    assert "Leila" not in ask("What is my name?").answer
 
 
 def test_batch_is_bounded_and_does_not_mutate_session(monkeypatch):
