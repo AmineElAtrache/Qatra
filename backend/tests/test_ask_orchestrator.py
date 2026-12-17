@@ -1,0 +1,51 @@
+import asyncio
+from unittest.mock import AsyncMock
+
+from app.services.ask import orchestrator
+from app.services import explain
+
+
+def test_followup_reads_fresh_evidence_and_never_sends_history(monkeypatch):
+    monkeypatch.setattr(explain.settings, "llm_config", "gemini")
+    model = AsyncMock(return_value="How can I help?")
+    monkeypatch.setattr(explain, "_llm_rephrase", model)
+    session = orchestrator.AskOrchestrator("A", 7)
+    first = asyncio.run(session.ask("NDVI?", payload={"ndvi": 0.26}))
+    assert "0.26" in first.answer
+    second = asyncio.run(session.ask("Pourquoi ?", payload={"ndvi": 0.54}))
+    assert second.language == "fr" and "0.54" in second.answer and "0.26" not in second.answer
+    result = asyncio.run(session.ask("can u help me ?"))
+    assert result.source == "gemini"
+    assert model.await_args.args[0] == "can u help me ?"
+    assert "0.26" not in str(model.await_args) and "0.54" not in str(model.await_args)
+
+
+def test_sessions_isolate_owner_and_plot_and_expire(monkeypatch):
+    monkeypatch.setattr(orchestrator, "_sessions", orchestrator.OrderedDict())
+    monkeypatch.setattr(orchestrator, "_MAX_SESSIONS", 2)
+    get = orchestrator.get_or_create_orchestrator
+    one = get(1, "A")
+    assert get(1, "A") is one
+    assert get(2, "A") is not one and get(1, "B") is not one
+    assert len(orchestrator._sessions) == 2 and get(1, "A") is not one
+    current = get(1, "A")
+    current.last_used -= orchestrator._TTL_SECONDS
+    assert get(1, "A") is not current
+
+
+def test_batch_is_bounded_and_does_not_mutate_session(monkeypatch):
+    peak = active = 0
+
+    async def answer(question, **kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return {"answer": question, "language": "en", "source": "template", "note": ""}
+
+    monkeypatch.setattr(explain, "ask_qatra", answer)
+    session = orchestrator.AskOrchestrator("A", 3, max_concurrency=2)
+    results = asyncio.run(session.ask_batch(["a", "b", "c", ""]))
+    assert [r.answer for r in results[:3]] == ["a", "b", "c"]
+    assert results[-1].source == "error" and session.turns == 0 and peak == 2
