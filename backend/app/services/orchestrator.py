@@ -59,6 +59,8 @@ async def run_recommendation(
             ndvi_observed_at=sat.ndvi_observed_at,
             valid_pixel_pct=sat.valid_pixel_pct,
             et0_mm_day=weather.et0_mm_day,
+            dose_computable=agro.dose_computable,
+            agronomy_missing=tuple(agro.missing),
         )
     )
 
