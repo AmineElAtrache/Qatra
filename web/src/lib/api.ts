@@ -129,8 +129,6 @@ export async function getSatelliteOverlay(
   };
 }
 
-/** language omitted → the backend detects it from the question. */
-export const askQatra = (token: string, plotId: string, question: string, language?: AskLanguage) =>
 export const askHistory = (token: string, plotId: string) =>
   call<(Pick<AskAnswer, "answer" | "metric_id" | "helpful"> & { question: string })[]>(
     `/plots/${encodeURIComponent(plotId)}/ask/history`, {}, token,
@@ -165,7 +163,8 @@ export const clearAskContext = (token: string, plotId: string) =>
     method: "POST",
   }, token);
 
-export const askQatra = (token: string, plotId: string, question: string) =>
+/** Omit language to let the backend detect it from the question. */
+export const askQatra = (token: string, plotId: string, question: string, language?: AskLanguage) =>
   call<AskAnswer>(`/plots/${encodeURIComponent(plotId)}/ask`, {
     method: "POST",
     body: JSON.stringify(language ? { question, language } : { question }),

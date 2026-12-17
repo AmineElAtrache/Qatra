@@ -149,7 +149,6 @@ export interface AskAnswer {
   helpful?: boolean | null;
   answer: {
     language: AskLanguage;
-    language: "en" | "fr" | "ar" | "darija";
     source?: "gemini" | "grok" | "local" | "template" | "fallback";
     provider?: "gemini" | "grok" | "local" | null;
     model?: string | null;
