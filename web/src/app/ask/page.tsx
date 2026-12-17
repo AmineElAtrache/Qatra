@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { BookOpen, CircleAlert, Database, LoaderCircle, MessageCircleQuestion, MessageSquare, SendHorizontal, Sparkles } from "lucide-react";
+import { BookOpen, ChartNoAxesCombined, Plus, Droplets, Wind, ScanSearch, Satellite, CircleAlert, Database, LoaderCircle, MessageCircleQuestion, MessageSquare, SendHorizontal, Sparkles } from "lucide-react";
+import Orchard from "@/components/ui/Orchard";
+import styles from "./chat.module.css";
 import RequireRole from "@/components/ui/RequireRole";
 import { ApiError, askHistory, askQatra, clearAskContext, listPlots, rateAsk } from "@/lib/api";
 import { withoutDemoPlot } from "@/lib/sample";
@@ -17,7 +19,7 @@ const SUGGESTIONS = [
 ];
 
 const LANGUAGES: { value: AskLanguage | ""; label: string }[] = [
-  { value: "", label: "Langue : automatique" },
+  { value: "", label: "Automatique" },
   { value: "darija", label: "Darija" },
   { value: "fr", label: "Français" },
   { value: "ar", label: "العربية" },
@@ -86,7 +88,8 @@ function Chat({ session }: { session: Session }) {
   }, [session.token, plotId, signOut]);
 
   useEffect(() => {
-    end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const list = end.current?.parentElement;
+    if (list) list.scrollTop = list.scrollHeight;
   }, [msgs]);
 
   async function clearChat() {
@@ -150,18 +153,13 @@ function Chat({ session }: { session: Session }) {
   }
 
   return (
-    <main className="page" style={{ maxWidth: 760 }}>
-      <section className="panel">
-        <div className="today-head">
-          <h2 style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <MessageCircleQuestion size={20} color="var(--drop)" /> Ask Qatra
-          </h2>
-          <Link className="btn btn-sm" href={`/ask/performance?plot=${encodeURIComponent(plotId)}`}>
-            Performances
-          </Link>
+    <main className={`page ${styles.shell}`}>
+      <aside className={styles.controls}>
+        <h1><MessageCircleQuestion size={26} /> Ask Qatra</h1>
+        <div className={styles.art}><Orchard /></div>
+        <label>Parcelle
           <select
             className="select"
-            style={{ width: "auto", minHeight: 36 }}
             value={plotId}
             disabled={busy}
             onChange={(e) => {
@@ -179,15 +177,10 @@ function Chat({ session }: { session: Session }) {
               </option>
             ))}
           </select>
-        </div>
-        <p className="small muted" style={{ marginTop: -6 }}>
-          Les réponses utilisent les derniers résultats enregistrés pour cette parcelle.
-          {" "}Votre nom et vos échanges sont conservés par parcelle jusqu’à « Nouvelle discussion ».
-          {" "}Les 12 derniers échanges peuvent être transmis au modèle IA, avec les réponses agricoles résumées par sujet.
-        </p>
+        </label>
+        <label>Langue de réponse
         <select
           className="select"
-          style={{ width: "auto", minHeight: 36, marginBottom: 10 }}
           value={language}
           disabled={busy}
           onChange={(e) => setLanguage(e.target.value as AskLanguage | "")}
@@ -199,12 +192,22 @@ function Chat({ session }: { session: Session }) {
             </option>
           ))}
         </select>
-
+        </label>
+        <button type="button" className="btn" onClick={clearChat} disabled={busy || loading || !plotId || !msgs.length}>
+          <Plus size={17} /> Nouvelle discussion
+        </button>
+        <Link href={`/ask/performance?plot=${encodeURIComponent(plotId)}`}>
+          <ChartNoAxesCombined size={17} /> Performances
+        </Link>
+      </aside>
+      <section className={styles.conversation} aria-label="Discussion">
         <div className="chat" aria-live="polite">
           {!loading && msgs.length === 0 && (
-            <div className="empty">
-              <MessageCircleQuestion size={26} />
-              <span className="small">Posez une question sur la recommandation du jour.</span>
+            <div className={styles.welcome}>
+              <Droplets size={32} />
+              <h2>{plotId ? "Que souhaitez-vous savoir ?" : "Ajoutez une parcelle pour commencer"}</h2>
+              {plotId ? <p>Les réponses s’appuient sur les derniers résultats enregistrés pour votre parcelle.</p>
+                : <Link href="/farmer">Mes parcelles</Link>}
             </div>
           )}
           {msgs.map((m) =>
@@ -238,14 +241,12 @@ function Chat({ session }: { session: Session }) {
         )}
 
         <div className="suggestions">
-          <button type="button" className="chip" onClick={clearChat} disabled={busy || loading || !plotId}>
-            Nouvelle discussion
-          </button>
-          {SUGGESTIONS.map((s) => (
-            <button key={s} className="chip" onClick={() => send(s)} disabled={busy || loading || !plotId}>
-              {s}
-            </button>
-          ))}
+          {SUGGESTIONS.map((question, i) => {
+            const Icon = [Droplets, Wind, ScanSearch, Satellite][i];
+            return <button key={question} type="button" onClick={() => send(question)} disabled={busy || loading || !plotId}>
+              <Icon size={17} />{question}
+            </button>;
+          })}
         </div>
 
         <form
@@ -257,7 +258,7 @@ function Chat({ session }: { session: Session }) {
         >
           <input
             className="input"
-            placeholder="Votre question en darija, français, arabe ou anglais"
+            placeholder="Posez votre question…"
             value={q}
             maxLength={1000}
             disabled={busy}
@@ -268,6 +269,11 @@ function Chat({ session }: { session: Session }) {
             <SendHorizontal size={17} />
           </button>
         </form>
+        <details className={styles.privacy}>
+          <summary>Mémoire et confidentialité</summary>
+          Votre nom et vos échanges sont conservés par parcelle jusqu’à « Nouvelle discussion ».
+          Les 12 derniers échanges peuvent être transmis au modèle IA, avec les réponses agricoles résumées par sujet.
+        </details>
       </section>
     </main>
   );
