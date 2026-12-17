@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CircleAlert, LoaderCircle, MessageCircleQuestion, SendHorizontal } from "lucide-react";
 import RequireRole from "@/components/ui/RequireRole";
-import { ApiError, askQatra, clearAskContext, listPlots } from "@/lib/api";
+import { ApiError, askHistory, askQatra, clearAskContext, listPlots } from "@/lib/api";
 import { withoutDemoPlot } from "@/lib/sample";
 import { useSession } from "@/lib/session";
 import type { AskAnswer, Plot, Session } from "@/lib/types";
@@ -28,6 +28,7 @@ function Chat({ session }: { session: Session }) {
   const [q, setQ] = useState("");
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const end = useRef<HTMLDivElement>(null);
 
@@ -42,11 +43,33 @@ function Chat({ session }: { session: Session }) {
   }, [session.token, signOut]);
 
   useEffect(() => {
+    if (!plotId) return;
+    let active = true;
+    setLoading(true);
+    setMsgs([]);
+    askHistory(session.token, plotId)
+      .then((turns) => {
+        if (!active) return;
+        setMsgs(turns.flatMap<Msg>(({ question, answer }, i) => [
+          { id: i * 2, from: "me", text: question },
+          { id: i * 2 + 1, from: "bot", answer },
+        ]));
+      })
+      .catch((e) => {
+        if (!active) return;
+        if (e instanceof ApiError && e.status === 401) signOut();
+        else setError("Impossible de charger la discussion. Actualisez la page.");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [session.token, plotId, signOut]);
+
+  useEffect(() => {
     end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [msgs]);
 
   async function clearChat() {
-    if (!plotId || busy) return;
+    if (!plotId || busy || loading) return;
     setBusy(true);
     setError(null);
     try {
@@ -63,7 +86,7 @@ function Chat({ session }: { session: Session }) {
 
   async function send(question: string) {
     const text = question.trim();
-    if (!text || !plotId || busy) return;
+    if (!text || !plotId || busy || loading) return;
     setQ("");
     setError(null);
     setMsgs((m) => [...m, { id: Date.now(), from: "me", text }]);
@@ -97,6 +120,7 @@ function Chat({ session }: { session: Session }) {
             disabled={busy}
             onChange={(e) => {
               setPlotId(e.target.value);
+              setQ("");
               setMsgs([]);
               setError(null);
             }}
@@ -112,10 +136,11 @@ function Chat({ session }: { session: Session }) {
         </div>
         <p className="small muted" style={{ marginTop: -6 }}>
           Les réponses utilisent les derniers résultats enregistrés pour cette parcelle.
+          {" "}Votre nom et vos échanges sont conservés par parcelle jusqu’à « Nouvelle discussion ».
         </p>
 
         <div className="chat" aria-live="polite">
-          {msgs.length === 0 && (
+          {!loading && msgs.length === 0 && (
             <div className="empty">
               <MessageCircleQuestion size={26} />
               <span className="small">Posez une question sur la recommandation du jour.</span>
@@ -132,7 +157,7 @@ function Chat({ session }: { session: Session }) {
               </div>
             ),
           )}
-          {busy && (
+          {(busy || loading) && (
             <div className="bubble bot">
               <LoaderCircle className="spin" size={16} />
             </div>
@@ -148,11 +173,11 @@ function Chat({ session }: { session: Session }) {
         )}
 
         <div className="suggestions">
-          <button type="button" className="chip" onClick={clearChat} disabled={busy || !plotId}>
+          <button type="button" className="chip" onClick={clearChat} disabled={busy || loading || !plotId}>
             Nouvelle discussion
           </button>
           {SUGGESTIONS.map((s) => (
-            <button key={s} className="chip" onClick={() => send(s)} disabled={busy || !plotId}>
+            <button key={s} className="chip" onClick={() => send(s)} disabled={busy || loading || !plotId}>
               {s}
             </button>
           ))}
@@ -173,7 +198,7 @@ function Chat({ session }: { session: Session }) {
             onChange={(e) => setQ(e.target.value)}
             aria-label="Votre question"
           />
-          <button className="btn btn-primary" type="submit" disabled={busy || !q.trim() || !plotId} aria-label="Envoyer">
+          <button className="btn btn-primary" type="submit" disabled={busy || loading || !q.trim() || !plotId} aria-label="Envoyer">
             <SendHorizontal size={17} />
           </button>
         </form>

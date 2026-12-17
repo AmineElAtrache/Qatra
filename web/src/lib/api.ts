@@ -121,6 +121,11 @@ export async function getSatelliteOverlay(
   };
 }
 
+export const askHistory = (token: string, plotId: string) =>
+  call<{ question: string; answer: AskAnswer["answer"] }[]>(
+    `/plots/${encodeURIComponent(plotId)}/ask/history`, {}, token,
+  );
+
 export const clearAskContext = (token: string, plotId: string) =>
   call<{ status: string; plot_id: string }>(`/plots/${encodeURIComponent(plotId)}/ask/clear`, {
     method: "POST",
