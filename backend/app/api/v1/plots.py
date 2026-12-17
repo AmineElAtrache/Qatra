@@ -1,6 +1,7 @@
 import json
 from datetime import date
-from typing import Any
+from typing import Any, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -97,6 +98,8 @@ class SatelliteAnalysisRequest(BaseModel):
     earlier_scene_id: str | None = Field(default=None, min_length=1, max_length=256)
     later_scene_id: str | None = Field(default=None, min_length=1, max_length=256)
     max_acquisitions: int = Field(default=50, ge=2, le=100)
+    include_spatial_difference: bool = False
+    generate_overlays: bool = False
 
     @model_validator(mode="after")
     def validate_window(self):
@@ -192,16 +195,90 @@ async def analyze_satellite(
         raise HTTPException(status_code=422, detail="A valid stored plot polygon is required") from exc
     report = await satellite_service.build_satellite_analysis_report(
         geojson=geojson,
+        plot_id=public_id,
         **body.model_dump(),
     )
+    analysis_id = uuid4().hex
+    overlays = {}
+    acquisitions = report.get("available_acquisitions") or []
+    comparison = report.get("temporal_comparison") or {}
+    later_id = comparison.get("later_scene_id") or body.later_scene_id
+    later = next((item for item in acquisitions if item["scene_id"] == later_id), None)
+    if later is None and not body.later_scene_id and acquisitions:
+        later = acquisitions[-1]
+    if body.generate_overlays and later:
+        try:
+            generated = await satellite_service.generate_scene_overlays(
+                geojson=geojson, plot_id=public_id,
+                scene_id=later["scene_id"], observed=later["observed_at"],
+            )
+            for key, path in generated.items():
+                if path:
+                    overlays[key] = {"scene_id": later["scene_id"], "observed_at": later["observed_at"]}
+        except satellite_service.SatelliteServiceError as exc:
+            report["missing_data_reasons"].append(str(exc))
+        if not all(key in overlays for key in ("ndvi", "ndmi")):
+            report["missing_data_reasons"].append("index_overlay_generation_incomplete")
+    spatial = report.get("spatial_difference")
+    if spatial:
+        paths = spatial.pop("overlay_paths", {})
+        for key, path in paths.items():
+            if path:
+                overlays[key] = {
+                    "scene_id": f"{spatial['earlier_scene_id']}__{spatial['later_scene_id']}",
+                    "observed_at": spatial["later_observed_at"],
+                }
+        for metadata in spatial.get("metadata", {}).get("overlay_metadata", {}).values():
+            metadata.pop("path", None)
+    if report.get("missing_data_reasons") and report["status"] == "complete":
+        report["status"] = "partial"
+    report["analysis_id"] = analysis_id
+    report["overlays"] = overlays
     # A failed/partial analysis supersedes an older success. Never attach a
     # result to a polygon that was edited while the provider was running.
     summary = {key: report.get(key) for key in ("status", "temporal_comparison", "missing_data_reasons")}
+    summary.update({"analysis_id": analysis_id, "overlays": overlays})
     if not query.filter(Plot.geom == plot.geom).update({Plot.satellite_analysis: summary}):
         raise HTTPException(status_code=409, detail="Plot changed during analysis")
     db.commit()
     refresh_snapshot_analysis(public_id, summary)
     return {**report, "plot_id": public_id}
+
+
+@router.get("/{public_id}/satellite-overlays/{index_type}")
+def get_analysis_overlay(
+    public_id: str,
+    index_type: Literal["ndvi", "ndmi", "ndvi_delta", "ndmi_delta"],
+    analysis_id: str,
+    db: Session = Depends(get_db),
+    user: Farmer = Depends(get_current_farmer),
+) -> FileResponse:
+    query = db.query(Plot).filter(Plot.public_id == public_id)
+    query = query.filter(Plot.advisor_id == user.id) if user.role == "advisor" else query.filter(Plot.owner_id == user.id)
+    plot = query.first()
+    if plot is None:
+        raise HTTPException(status_code=404, detail="Plot not found")
+    analysis = plot.satellite_analysis or {}
+    if analysis.get("analysis_id") != analysis_id:
+        raise HTTPException(status_code=409, detail="Satellite analysis changed. Run the analysis again.")
+    layer = analysis.get("overlays", {}).get(index_type)
+    if not layer:
+        raise HTTPException(status_code=404, detail="Satellite layer unavailable")
+    try:
+        geometry = validate_polygon(parse_plot_geom(plot.geom))
+    except (InvalidGeoJSON, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Plot geometry unavailable") from exc
+    path = find_overlay_path(
+        plot_id=public_id, geometry=geometry, observed=layer["observed_at"],
+        index_type=index_type, scene_id=layer["scene_id"], directory=settings.satellite_overlay_dir,
+    )
+    if path is None:
+        raise HTTPException(status_code=404, detail="Satellite layer unavailable. Run the analysis again.")
+    return FileResponse(path, media_type="image/png", headers={
+        "Cache-Control": "no-store",
+        "X-Qatra-Overlay-Bounds": json.dumps(list(geometry.bounds)),
+        "X-Qatra-Overlay-Observed-At": layer["observed_at"],
+    })
 
 
 @router.get("/{public_id}/satellite-overlay")

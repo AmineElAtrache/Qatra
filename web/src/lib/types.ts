@@ -123,3 +123,43 @@ export interface AskAnswer {
   };
   from_recommendation_id: number | null;
 }
+
+
+export type SatelliteLayer = "ndvi" | "ndmi" | "ndvi_delta" | "ndmi_delta";
+export interface SatelliteAcquisition {
+  scene_id: string;
+  observed_at: string;
+  ndvi: number | null;
+  ndmi: number | null;
+  valid_pixel_pct: number | null;
+  quality: string;
+  bounds: number[] | null;
+}
+export interface SatelliteAnalysis {
+  plot_id: string;
+  analysis_id: string;
+  status: "complete" | "partial" | "unavailable" | "no_data";
+  plot: { bounds: number[] };
+  available_acquisitions: SatelliteAcquisition[];
+  acquisition_selection: { total_available_count: number | null; truncated: boolean };
+  temporal_comparison: {
+    earlier_scene_id: string;
+    later_scene_id: string;
+    earlier_observed_at: string;
+    later_observed_at: string;
+    ndvi_change: number | null;
+    ndmi_change: number | null;
+    valid_pixel_pct: number | null;
+  } | null;
+  spatial_difference: { shared_valid_pixel_pct: number | null } | null;
+  overlays: Partial<Record<SatelliteLayer, { scene_id: string; observed_at: string }>>;
+  missing_data_reasons: string[];
+}
+export interface SatelliteAnalysisRequest {
+  start_date: string;
+  end_date: string;
+  earlier_scene_id?: string;
+  later_scene_id?: string;
+  include_spatial_difference: boolean;
+  generate_overlays: boolean;
+}

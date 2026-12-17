@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { LogOut, MessageCircleQuestion, Map as MapIcon, Users } from "lucide-react";
+import { LogOut, MessageCircleQuestion, Map as MapIcon, Users, Satellite } from "lucide-react";
 import Logo from "./Logo";
 import NotificationBell from "./NotificationBell";
 import { useSession } from "@/lib/session";
 
 const LINKS = [
+  { href: "/satellite", label: "Satellite", icon: Satellite, role: "both" },
   { href: "/farmer", label: "Mes parcelles", icon: MapIcon, role: "farmer" },
   { href: "/ask", label: "Ask Qatra", icon: MessageCircleQuestion, role: "farmer" },
   { href: "/advisor", label: "Conseiller", icon: Users, role: "advisor" },
@@ -19,7 +20,7 @@ export default function TopBar() {
   const { session, signOut } = useSession();
   if (path === "/" || path === "/login" || path === "/register") return null;
 
-  const links = LINKS.filter((l) => !session || l.role === session.role);
+  const links = LINKS.filter((l) => !session || l.role === "both" || l.role === session.role);
 
   return (
     <header className="topbar">

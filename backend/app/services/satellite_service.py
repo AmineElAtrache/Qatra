@@ -1396,6 +1396,38 @@ def _observe_earth_engine_spatial_difference(
         raise SatelliteServiceError("earth_engine_spatial_difference_failed") from exc
 
 
+async def generate_scene_overlays(
+    *, geojson: Mapping[str, Any], plot_id: str, scene_id: str, observed: str,
+) -> dict[str, str | None]:
+    """Render indices for the exact acquisition selected in the plot analysis."""
+    geometry = validate_polygon(geojson)
+
+    def render() -> dict[str, str | None]:
+        import ee
+        from app.core.config import settings
+
+        try:
+            _initialize_ee(ee, settings.gee_project_id, settings.gee_credentials_path)
+            region = ee.Geometry(geometry.__geo_interface__)
+            image = ee.Image(ee.ImageCollection(OPTICAL_COLLECTION).filter(
+                ee.Filter.eq("system:index", scene_id)
+            ).filterBounds(region).first())
+            ndvi, ndmi, _ = _masked_scene_indices(image, ee)
+            return {
+                key: _render_overlay(
+                    index, region, observed, ee, index_type=key, plot_id=plot_id,
+                    scene_id=scene_id, geometry_digest=_geometry_digest(geometry),
+                )
+                for key, index in (("ndvi", ndvi), ("ndmi", ndmi))
+            }
+        except SatelliteServiceError:
+            raise
+        except Exception as exc:
+            raise SatelliteServiceError("earth_engine_index_overlay_failed") from exc
+
+    return await asyncio.to_thread(render)
+
+
 def _masked_scene_indices(image: Any, ee: Any) -> tuple[Any, Any, Any]:
     scl = image.select("SCL")
     mask = (

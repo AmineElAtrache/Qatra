@@ -11,7 +11,7 @@ export default function RequireRole({
   role,
   children,
 }: {
-  role: Session["role"];
+  role?: Session["role"];
   children: (s: Session) => React.ReactNode;
 }) {
   const { session, ready } = useSession();
@@ -20,10 +20,10 @@ export default function RequireRole({
   useEffect(() => {
     if (!ready) return;
     if (!session) router.replace("/login");
-    else if (session.role !== role) router.replace(session.role === "advisor" ? "/advisor" : "/farmer");
+    else if (role && session.role !== role) router.replace(session.role === "advisor" ? "/advisor" : "/farmer");
   }, [ready, session, role, router]);
 
-  if (!ready || !session || session.role !== role)
+  if (!ready || !session || (role && session.role !== role))
     return (
       <div className="empty" style={{ minHeight: "50vh" }}>
         <LoaderCircle className="spin" size={22} />

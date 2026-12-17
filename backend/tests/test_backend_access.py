@@ -231,7 +231,7 @@ def test_satellite_analysis_rejects_invalid_windows_and_missing_geometry(setup, 
     for changes in [{"end_date": "2026-10-01"}, {"start_date": "2024-01-01"},
                     {"max_acquisitions": 101}, {"max_acquisitions": 0},
                     {"earlier_scene_id": "one"}, {"earlier_scene_id": "one", "later_scene_id": "one"},
-                    {"generate_overlays": True}]:
+                    {"unsupported_field": True}]:
         response = client.post("/api/v1/plots/MA-001/satellite-analysis", headers=headers(users[0]), json={**body, **changes})
         assert response.status_code == 422
     assert client.post("/api/v1/plots/PRIVATE/satellite-analysis", headers=headers(users[1]), json=body).status_code == 422
@@ -305,3 +305,61 @@ def test_new_geometry_invalidates_saved_comparison(setup, monkeypatch):
     assert client.patch(route, headers=headers(users[0]), json={"geojson": geometry}).status_code == 200
     result = client.post(route + "/ask", headers=headers(users[0]), json={"question": "NDVI?"}).json()
     assert "0.34" not in result["answer"]["en"]
+
+
+@pytest.mark.parametrize("index_type", ["ndvi", "ndmi", "ndvi_delta", "ndmi_delta"])
+def test_analysis_layers_are_scoped_and_resolve_exact_artifacts(setup, monkeypatch, tmp_path, index_type):
+    from app.services.satellite_service import _overlay_filename, _geometry_digest, validate_polygon
+    client, users, factory = setup
+    geometry = validate_polygon(default_ma001_geojson())
+    monkeypatch.setattr(plots.settings, "satellite_overlay_dir", str(tmp_path))
+    scene = "earlier__later" if index_type.endswith("delta") else "later"
+    filename = _overlay_filename("2026-11-01", index_type=index_type, plot_id="MA-001", scene_id=scene, geometry_digest=_geometry_digest(geometry))
+    image = tmp_path / (filename + ".png")
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    with factory() as db:
+        plot = db.query(Plot).filter_by(public_id="MA-001").one()
+        plot.satellite_analysis = {"analysis_id": "test-run", "overlays": {index_type: {"scene_id": scene, "observed_at": "2026-11-01"}}}
+        db.commit()
+    route = f"/api/v1/plots/MA-001/satellite-overlays/{index_type}?analysis_id=test-run"
+    assert client.get(route).status_code == 401
+    for user in [users[1], users[3]]:
+        assert client.get(route, headers=headers(user)).status_code == 404
+    for user in [users[0], users[2]]:
+        response = client.get(route, headers=headers(user))
+        assert response.status_code == 200
+        assert response.content == image.read_bytes()
+        assert response.headers["cache-control"] == "no-store"
+    assert client.get(route.replace("test-run", "old-run"), headers=headers(users[0])).status_code == 409
+    image.unlink()
+    assert client.get(route, headers=headers(users[0])).status_code == 404
+
+
+def test_analysis_flags_forward_plot_and_publish_layers_without_local_paths(setup, monkeypatch, tmp_path):
+    client, users, factory = setup
+    run = AsyncMock(return_value={
+        "status": "complete", "missing_data_reasons": [],
+        "available_acquisitions": [{"scene_id": "later", "observed_at": "2026-11-01"}],
+        "temporal_comparison": {"earlier_scene_id": "earlier", "later_scene_id": "later"},
+        "spatial_difference": {"earlier_scene_id": "earlier", "later_scene_id": "later", "later_observed_at": "2026-11-01",
+            "overlay_paths": {"ndvi_delta": str(tmp_path / "delta.png")},
+            "metadata": {"overlay_metadata": {"ndvi_delta": {"path": str(tmp_path / "delta.png")}}}},
+    })
+    generate = AsyncMock(return_value={"ndvi": str(tmp_path / "ndvi.png"), "ndmi": str(tmp_path / "ndmi.png")})
+    monkeypatch.setattr(plots.satellite_service, "build_satellite_analysis_report", run)
+    monkeypatch.setattr(plots.satellite_service, "generate_scene_overlays", generate)
+    response = client.post("/api/v1/plots/MA-001/satellite-analysis", headers=headers(users[0]), json={
+        "start_date": "2026-09-01", "end_date": "2026-11-11", "include_spatial_difference": True, "generate_overlays": True,
+    })
+    assert response.status_code == 200
+    body = response.json()
+    assert run.call_args.kwargs["plot_id"] == "MA-001"
+    assert run.call_args.kwargs["include_spatial_difference"] is True
+    assert generate.call_args.kwargs["scene_id"] == "later"
+    assert set(body["overlays"]) == {"ndvi", "ndmi", "ndvi_delta"}
+    assert str(tmp_path) not in response.text
+    assert "overlay_paths" not in body["spatial_difference"]
+    with factory() as db:
+        saved = db.query(Plot).filter_by(public_id="MA-001").one().satellite_analysis
+        assert saved["analysis_id"] == body["analysis_id"]
+        assert saved["overlays"] == body["overlays"]

@@ -33,6 +33,7 @@ const MOROCCO: [number, number] = [31.8, -7.1];
 
 type Props = {
   plots: MapPlot[];
+  overlayOpacity?: number;
   selected?: string | null;
   onSelect?: (id: string) => void;
   drawing?: boolean;
@@ -40,7 +41,7 @@ type Props = {
   onAddPoint?: (p: number[]) => void;
 };
 
-export default function PlotMap({ plots, selected, onSelect, drawing = false, draft = [], onAddPoint }: Props) {
+export default function PlotMap({ plots, selected, onSelect, drawing = false, draft = [], onAddPoint, overlayOpacity = 0.62 }: Props) {
   const selectedPlot = plots.find((plot) => plot.id === selected);
 
   return (
@@ -75,7 +76,7 @@ export default function PlotMap({ plots, selected, onSelect, drawing = false, dr
                 color: isSel ? "#ff6b00" : color,
                 weight: isSel ? 3 : 2,
                 fillColor: color,
-                fillOpacity: isSel ? 0.35 : 0.22,
+                fillOpacity: p.overlayUrl ? 0 : isSel ? 0.35 : 0.22,
               }}
               eventHandlers={drawing ? {} : handlers}
             >
@@ -121,7 +122,7 @@ export default function PlotMap({ plots, selected, onSelect, drawing = false, dr
           key={selectedPlot.overlayUrl}
           url={selectedPlot.overlayUrl}
           bounds={selectedPlot.overlayBounds}
-          opacity={0.62}
+          opacity={overlayOpacity}
           interactive={false}
         />
       )}

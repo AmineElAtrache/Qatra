@@ -1,4 +1,4 @@
-import type { AdvisorPlot, AppNotification, AskAnswer, Plot, PlotCreate, Recommendation, Session } from "./types";
+import type { AdvisorPlot, AppNotification, AskAnswer, Plot, PlotCreate, Recommendation, Session, SatelliteAnalysis, SatelliteAnalysisRequest, SatelliteLayer } from "./types";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -83,10 +83,14 @@ export const listRecommendations = (token: string, plotId: string) =>
 export async function getSatelliteOverlay(
   token: string,
   plotId: string,
+  layer?: { type: SatelliteLayer; analysisId: string },
 ): Promise<{ url: string; bounds: [[number, number], [number, number]] }> {
+  const path = layer
+    ? `satellite-overlays/${layer.type}?analysis_id=${encodeURIComponent(layer.analysisId)}`
+    : "satellite-overlay";
   let response: Response;
   try {
-    response = await fetch(`${API}/api/v1/plots/${encodeURIComponent(plotId)}/satellite-overlay`, {
+    response = await fetch(`${API}/api/v1/plots/${encodeURIComponent(plotId)}/${path}`, {
       headers: { Authorization: `Bearer ${token}` },
       cache: "no-store",
     });
@@ -135,3 +139,9 @@ export const NOTIFY_EVENT = "qatra:notifications";
 export function pingNotifications() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(NOTIFY_EVENT));
 }
+
+
+export const analyzeSatellite = (token: string, plotId: string, body: SatelliteAnalysisRequest, signal?: AbortSignal) =>
+  call<SatelliteAnalysis>(`/plots/${encodeURIComponent(plotId)}/satellite-analysis`, {
+    method: "POST", body: JSON.stringify(body), signal,
+  }, token);
