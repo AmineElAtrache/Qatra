@@ -1,9 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, CircleAlert, LoaderCircle, MessageCircleQuestion, SendHorizontal } from "lucide-react";
 import Link from "next/link";
-import { CircleAlert, Database, LoaderCircle, MessageCircleQuestion, MessageSquare, SendHorizontal, Sparkles } from "lucide-react";
+import { BookOpen, CircleAlert, Database, LoaderCircle, MessageCircleQuestion, MessageSquare, SendHorizontal, Sparkles } from "lucide-react";
 import RequireRole from "@/components/ui/RequireRole";
 import { ApiError, askHistory, askQatra, clearAskContext, listPlots, rateAsk } from "@/lib/api";
 import { withoutDemoPlot } from "@/lib/sample";
@@ -25,7 +24,7 @@ const LANGUAGES: { value: AskLanguage | ""; label: string }[] = [
   { value: "en", label: "English" },
 ];
 
-type Msg = {
+type Msg = Pick<AskAnswer, "metric_id" | "helpful"> & {
   id: number;
   from: "me" | "bot";
   text?: string;
@@ -33,8 +32,6 @@ type Msg = {
   sources?: AskSource[];
   mode?: GenerationMode | null;
   recommendationId?: number | null;
-type Msg = Pick<AskAnswer, "metric_id" | "helpful"> & {
-  id: number; from: "me" | "bot"; text?: string; answer?: AskAnswer["answer"];
 };
 
 export default function AskPage() {
@@ -110,13 +107,12 @@ function Chat({ session }: { session: Session }) {
 
   async function send(question: string) {
     const text = question.trim();
-    if (!text || !plotId || inFlight.current) return;
+    if (!text || !plotId || busy || loading || inFlight.current) return;
     if (text.length > 1000) {
       setError("Question trop longue : 1 000 caractères au maximum.");
       return;
     }
     inFlight.current = true;
-    if (!text || !plotId || busy || loading) return;
     setQ("");
     setError(null);
     setMsgs((m) => [...m, { id: Date.now(), from: "me", text }]);
@@ -129,16 +125,15 @@ function Chat({ session }: { session: Session }) {
           id: Date.now() + 1,
           from: "bot",
           answer: out.answer,
+          metric_id: out.metric_id,
           sources: out.sources ?? out.answer.sources ?? [],
           mode: out.generation_mode ?? out.answer.generation_mode ?? null,
           recommendationId: out.from_recommendation_id,
         },
       ]);
-      const out = await askQatra(session.token, plotId, text);
       if (out.answer.source === "fallback") {
         console.warn("[Ask Qatra] The configured LLM did not return a usable response; using the local grounded fallback.");
       }
-      setMsgs((m) => [...m, { id: Date.now() + 1, from: "bot", answer: out.answer, metric_id: out.metric_id }]);
     } catch (e) {
       // Give the question back so the farmer can retry without retyping it.
       setQ(text);
@@ -221,20 +216,15 @@ function Chat({ session }: { session: Session }) {
               <div key={m.id} className="bubble bot">
                 {m.answer && <Reply result={m.answer} />}
                 <Provenance msg={m} />
-              </div>
-            ),
-          )}
-          {busy && (
-            <div className="bubble bot" role="status">
-              <LoaderCircle className="spin" size={16} /> <span className="small muted">Qatra prépare la réponse…</span>
                 {m.metric_id && <Rating key={m.metric_id} initial={m.helpful ?? null}
                   token={session.token} plot={plotId} id={m.metric_id} />}
               </div>
             ),
           )}
           {(busy || loading) && (
-            <div className="bubble bot">
+            <div className="bubble bot" role="status">
               <LoaderCircle className="spin" size={16} />
+              <span className="small muted">{loading ? "Chargement de la discussion…" : "Qatra prépare la réponse…"}</span>
             </div>
           )}
           <div ref={end} />
@@ -268,7 +258,6 @@ function Chat({ session }: { session: Session }) {
           <input
             className="input"
             placeholder="Votre question en darija, français, arabe ou anglais"
-            maxLength={2000}
             value={q}
             maxLength={1000}
             disabled={busy}
@@ -339,7 +328,7 @@ function Provenance({ msg }: { msg: Msg }) {
     <div className="small muted" style={{ marginTop: 8 }}>
       {msg.mode === "template" && <p style={{ margin: "0 0 4px" }}>Réponse type (modèle de langue indisponible ou réponse refusée).</p>}
       {msg.mode === "llm" && <p style={{ margin: "0 0 4px" }}>Réponse rédigée par le modèle de langue, vérifiée avant affichage.</p>}
-      {msg.recommendationId == null && <p style={{ margin: "0 0 4px" }}>Aucun calcul enregistré pour cette parcelle.</p>}
+      {msg.recommendationId === null && msg.answer?.evidence === "unavailable" && <p style={{ margin: "0 0 4px" }}>Aucun calcul enregistré pour cette parcelle.</p>}
       {sources.length > 0 && (
         <details>
           <summary style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -362,6 +351,9 @@ function Provenance({ msg }: { msg: Msg }) {
         </details>
       )}
     </div>
+  );
+}
+
 const providerNames = { gemini: "Gemini", grok: "Grok", local: "Ollama" };
 
 function AnswerSource({ result }: { result: AskAnswer["answer"] }) {
