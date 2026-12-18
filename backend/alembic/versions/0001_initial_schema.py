@@ -27,7 +27,7 @@ def upgrade() -> None:
         sa.Column("phone", sa.String(32), nullable=True),
         sa.Column("notify_opt_in", sa.Boolean(), server_default=sa.text("false")),
         sa.Column("telegram_chat_id", sa.String(64), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()")),
+        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
     )
     op.create_index("ix_farmers_email", "farmers", ["email"], unique=True)
 
@@ -42,7 +42,7 @@ def upgrade() -> None:
         sa.Column("area_ha", sa.Float(), server_default="0"),
         sa.Column("last_irrigation_on", sa.Date(), nullable=True),
         sa.Column("geom", sa.Text(), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()")),
+        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
     )
     op.create_index("ix_plots_public_id", "plots", ["public_id"], unique=True)
 
@@ -55,7 +55,7 @@ def upgrade() -> None:
         sa.Column("etc_mm", sa.Float(), nullable=True),
         sa.Column("gross_irrigation_mm", sa.Float(), nullable=True),
         sa.Column("payload", sa.JSON(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()")),
+        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
     )
     op.create_index("ix_recommendations_plot_id", "recommendations", ["plot_id"])
 
@@ -68,7 +68,7 @@ def upgrade() -> None:
         sa.Column("direction", sa.String(16), server_default="outbound"),
         sa.Column("body", sa.Text(), server_default=""),
         sa.Column("status", sa.String(32), server_default="queued"),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()")),
+        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
     )
 
 
