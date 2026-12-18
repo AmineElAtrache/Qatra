@@ -36,6 +36,7 @@ services:
       - path: .env
         required: false
     environment:
+      PYTHONPATH: /app/app/agent-ai-ask/src
       DATABASE_URL: postgresql+psycopg://qatra:qatra@db:5432/qatra
       REDIS_URL: redis://redis:6379/0
     ports:
@@ -62,6 +63,7 @@ services:
       - path: .env
         required: false
     environment:
+      PYTHONPATH: /app/app/agent-ai-ask/src
       DATABASE_URL: postgresql+psycopg://qatra:qatra@db:5432/qatra
       REDIS_URL: redis://redis:6379/0
     volumes:
