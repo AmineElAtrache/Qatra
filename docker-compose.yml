@@ -119,7 +119,16 @@ services:
       - /app/.next
     depends_on:
       - api
-    command: npm run dev
+    # The anonymous dependency volume survives image rebuilds and branch switches.
+    command:
+      - sh
+      - -ec
+      - |
+        if ! sha256sum -c node_modules/.qatra-deps >/dev/null 2>&1 || ! node -e "require.resolve('three')" 2>/dev/null; then
+          npm ci --no-audit --no-fund
+          sha256sum package.json package-lock.json > node_modules/.qatra-deps
+        fi
+        exec npm run dev
 
 volumes:
   qatra_pg:
