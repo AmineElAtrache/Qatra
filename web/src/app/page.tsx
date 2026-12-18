@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ArrowRight, Check, CloudSun, Droplets, Layers3, MapPinned, MessageCircleQuestion, Play, Satellite, ShieldCheck, Sprout } from "lucide-react";
+import Orchard from "@/components/ui/Orchard";
 import Logo from "@/components/ui/Logo";
 import { CONTRACT_SAMPLE } from "@/lib/sample";
 import s from "./home.module.css";
@@ -21,15 +22,16 @@ export default function HomePage() {
     </div></header>
     <main id="contenu">
       <section id="solution" className={s.hero}><div className={s.heroInner}>
-        <div><span className={s.eyebrow}><span /> POUR UNE AGRICULTURE PLUS RAISONNÉE</span><h1>L’eau juste,<br /><em>parcelle par<br className={s.desktopBreak} /> parcelle.</em></h1><p className={s.intro}>Vos agrumes ont des besoins précis. Qatra vous aide à les comprendre, grâce à la météo, aux données satellite disponibles et à la méthode FAO-56.</p>
+        <div>
+          <span className={s.eyebrow}><Sprout size={17} /> Irrigation des agrumes au Maroc</span>
+          <h1>L’eau juste,<br /><em>parcelle par<br className={s.desktopBreak} /> parcelle.</em></h1>
+          <p className={s.intro}>Estimez les besoins en eau de vos agrumes à partir de la météo locale, du stade de culture et des observations satellite disponibles.</p>
           <div className={s.heroActions}><Link href="/register" className={s.primary}>Créer mon compte <ArrowRight size={18} /></Link><Link href="/demo" className={s.secondary}><Play size={16} /> Voir la démonstration</Link></div>
-          <p className={s.note}><ShieldCheck size={15} /> Pensé pour les agriculteurs et conseillers au Maroc</p>
+          <p className={s.note}><ShieldCheck size={15} /> Calcul selon la méthode FAO-56</p>
         </div>
         <div className={s.visual}>
-          <span className={s.visualTag}>● VOTRE PARCELLE, MIEUX COMPRISE</span>
-          <div className={s.boundary} aria-hidden="true"><span>{CONTRACT_SAMPLE.plot_id}</span></div>
-          <div className={s.estimate}><Droplets size={27} /><div><span>Besoin en eau · ETc</span><strong>{CONTRACT_SAMPLE.etc_mm?.toLocaleString("fr-FR") ?? "—"} <small>mm / jour</small></strong><p>Exemple illustratif · agrumes</p></div></div>
-          <div className={s.caption}><Sprout size={20} /><span>Des données à la décision.<br /><strong>Au plus près de vos cultures.</strong></span></div>
+          <Orchard />
+          <div className={s.estimate}><Droplets size={27} /><div><span>Besoin en eau · ETc</span><strong>{CONTRACT_SAMPLE.etc_mm?.toLocaleString("fr-FR") ?? "—"} <small>mm / jour</small></strong><p>Exemple · {CONTRACT_SAMPLE.plot_id}</p></div></div>
         </div>
       </div></section>
       <section className={s.benefits} aria-label="Les atouts de Qatra">{[{ icon: Droplets, title: "Une estimation scientifique", text: "Les besoins en eau calculés selon FAO-56." }, { icon: Layers3, title: "Des données complémentaires", text: "Météo, culture et observations satellitaires." }, { icon: ShieldCheck, title: "Des décisions éclairées", text: "Des résultats expliqués et des limites visibles." }].map(({ icon: Icon, title, text }) => <div key={title}><Icon size={27} strokeWidth={1.6} /><div><h2>{title}</h2><p>{text}</p></div></div>)}</section>

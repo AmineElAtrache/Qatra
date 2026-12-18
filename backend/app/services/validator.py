@@ -22,6 +22,10 @@ class ValidationInput:
     ndvi_observed_at: str | None
     valid_pixel_pct: float | None
     et0_mm_day: float | None = None
+    # Agronomy gate. None = caller did not ask (older callers, unit tests).
+    # False = the engine could not compute a gross dose: never show_dose.
+    dose_computable: bool | None = None
+    agronomy_missing: tuple[str, ...] = ()
 
 
 @dataclass
@@ -64,6 +68,13 @@ def validate(inp: ValidationInput) -> ValidationResult:
                 reasons.append("satellite_stale")
         else:
             reasons.append("missing_satellite_date")
+
+    if inp.dose_computable is False:
+        # A fresh forecast and a fresh image do not make a dose that was never
+        # computed (e.g. rain unknown). Say which agronomy input is missing.
+        if "rain" in inp.agronomy_missing:
+            reasons.append("missing_rain")
+        reasons.append("dose_not_computable")
 
     # Missing NDVI alone forces needs_check (MVP rule from docs)
     if reasons:

@@ -106,4 +106,6 @@ QATRA-REPORT.md
 features/MVP/
 my-mvp-features-task.md
 features-plan-team.md
-gen-lang-client-0235639751-d266a5599bd5.json
+
+# Local Google Cloud service account keys
+/gen-lang-client-*.json

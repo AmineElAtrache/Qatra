@@ -77,6 +77,12 @@ const LAYERS = [
   },
 ] as const;
 const REASONS: Record<string, string> = {
+  earth_engine_project_not_registered:
+    "Le projet Google Cloud du serveur doit être enregistré auprès de Google Earth Engine.",
+  earth_engine_api_disabled:
+    "L’API Earth Engine doit être activée pour le projet Google Cloud du serveur.",
+  earth_engine_permission_denied:
+    "Le compte utilisé par le serveur n’a pas les autorisations requises sur le projet Earth Engine.",
   earth_engine_authentication_failed:
     "La connexion Earth Engine doit être configurée sur le serveur.",
   gee_project_id_missing:

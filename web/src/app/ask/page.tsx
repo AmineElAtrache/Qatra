@@ -1,12 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CircleAlert, LoaderCircle, MessageCircleQuestion, SendHorizontal } from "lucide-react";
+import Link from "next/link";
+import { BookOpen, ChartNoAxesCombined, Plus, Droplets, Wind, ScanSearch, Satellite, CircleAlert, Database, LoaderCircle, MessageCircleQuestion, MessageSquare, SendHorizontal, Sparkles } from "lucide-react";
+import Orchard from "@/components/ui/Orchard";
+import styles from "./chat.module.css";
 import RequireRole from "@/components/ui/RequireRole";
-import { ApiError, askQatra, listPlots } from "@/lib/api";
+import { ApiError, askHistory, askQatra, clearAskContext, listPlots, rateAsk } from "@/lib/api";
 import { withoutDemoPlot } from "@/lib/sample";
 import { useSession } from "@/lib/session";
-import type { AskAnswer, Plot, Session } from "@/lib/types";
+import type { AskAnswer, AskLanguage, AskSource, GenerationMode, Plot, Session } from "@/lib/types";
 
 const SUGGESTIONS = [
   "Pourquoi cette dose aujourd'hui ?",
@@ -15,7 +18,23 @@ const SUGGESTIONS = [
   "Comment le NDVI et le NDMI ont-ils évolué ?",
 ];
 
-type Msg = { id: number; from: "me" | "bot"; text?: string; answer?: AskAnswer["answer"] };
+const LANGUAGES: { value: AskLanguage | ""; label: string }[] = [
+  { value: "", label: "Automatique" },
+  { value: "darija", label: "Darija" },
+  { value: "fr", label: "Français" },
+  { value: "ar", label: "العربية" },
+  { value: "en", label: "English" },
+];
+
+type Msg = Pick<AskAnswer, "metric_id" | "helpful"> & {
+  id: number;
+  from: "me" | "bot";
+  text?: string;
+  answer?: AskAnswer["answer"];
+  sources?: AskSource[];
+  mode?: GenerationMode | null;
+  recommendationId?: number | null;
+};
 
 export default function AskPage() {
   return <RequireRole role="farmer">{(s) => <Chat session={s} />}</RequireRole>;
@@ -28,56 +47,124 @@ function Chat({ session }: { session: Session }) {
   const [q, setQ] = useState("");
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [busy, setBusy] = useState(false);
+  const [language, setLanguage] = useState<AskLanguage | "">("");
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const end = useRef<HTMLDivElement>(null);
+  // State updates are async: a ref blocks a second submit in the same tick (double tap, Enter + click).
+  const inFlight = useRef(false);
 
   useEffect(() => {
     listPlots(session.token)
       .then((list) => {
         const live = withoutDemoPlot(list);
         setPlots(live);
-        setPlotId((cur) => (live.some((plot) => plot.public_id === cur) ? cur : live[0]?.public_id ?? ""));
+        const requested = new URLSearchParams(window.location.search).get("plot");
+        setPlotId(cur => live.find(p => p.public_id === (cur || requested))?.public_id ?? live[0]?.public_id ?? "");
       })
       .catch((e) => (e instanceof ApiError && e.status === 401 ? signOut() : setError(e.message)));
   }, [session.token, signOut]);
 
   useEffect(() => {
-    end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (!plotId) return;
+    let active = true;
+    setLoading(true);
+    setMsgs([]);
+    askHistory(session.token, plotId)
+      .then((turns) => {
+        if (!active) return;
+        setMsgs(turns.flatMap<Msg>(({ question, answer, metric_id, helpful }, i) => [
+          { id: i * 2, from: "me", text: question },
+          { id: i * 2 + 1, from: "bot", answer, metric_id, helpful },
+        ]));
+      })
+      .catch((e) => {
+        if (!active) return;
+        if (e instanceof ApiError && e.status === 401) signOut();
+        else setError("Impossible de charger la discussion. Actualisez la page.");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [session.token, plotId, signOut]);
+
+  useEffect(() => {
+    const list = end.current?.parentElement;
+    if (list) list.scrollTop = list.scrollHeight;
   }, [msgs]);
 
-  async function send(question: string) {
-    const text = question.trim();
-    if (!text || !plotId || busy) return;
-    setQ("");
-    setError(null);
-    setMsgs((m) => [...m, { id: Date.now(), from: "me", text }]);
+  async function clearChat() {
+    if (!plotId || busy || loading) return;
     setBusy(true);
+    setError(null);
     try {
-      const out = await askQatra(session.token, plotId, text);
-      setMsgs((m) => [...m, { id: Date.now() + 1, from: "bot", answer: out.answer }]);
+      await clearAskContext(session.token, plotId);
+      setMsgs([]);
+      setQ("");
     } catch (e) {
-      if (e instanceof ApiError && e.status === 400) setError("Lancez d'abord le calcul du jour pour cette parcelle.");
-      else if (e instanceof ApiError && e.status === 401) signOut();
-      else setError(e instanceof Error ? e.message : "Erreur inattendue.");
+      if (e instanceof ApiError && e.status === 401) signOut();
+      else setError("Impossible de réinitialiser la discussion.");
     } finally {
       setBusy(false);
     }
   }
 
+  async function send(question: string) {
+    const text = question.trim();
+    if (!text || !plotId || busy || loading || inFlight.current) return;
+    if (text.length > 1000) {
+      setError("Question trop longue : 1 000 caractères au maximum.");
+      return;
+    }
+    inFlight.current = true;
+    setQ("");
+    setError(null);
+    setMsgs((m) => [...m, { id: Date.now(), from: "me", text }]);
+    setBusy(true);
+    try {
+      const out = await askQatra(session.token, plotId, text, language || undefined);
+      setMsgs((m) => [
+        ...m,
+        {
+          id: Date.now() + 1,
+          from: "bot",
+          answer: out.answer,
+          metric_id: out.metric_id,
+          sources: out.sources ?? out.answer.sources ?? [],
+          mode: out.generation_mode ?? out.answer.generation_mode ?? null,
+          recommendationId: out.from_recommendation_id,
+        },
+      ]);
+      if (out.answer.source === "fallback") {
+        console.warn("[Ask Qatra] The configured LLM did not return a usable response; using the local grounded fallback.");
+      }
+    } catch (e) {
+      // Give the question back so the farmer can retry without retyping it.
+      setQ(text);
+      if (e instanceof ApiError && e.status === 400) setError("Lancez d'abord le calcul du jour pour cette parcelle.");
+      else if (e instanceof ApiError && e.status === 401) signOut();
+      else if (e instanceof ApiError && e.status === 404) setError("Parcelle introuvable. Rechargez la page.");
+      else if (e instanceof ApiError && (e.status === 429 || e.status === 503 || e.status === 504))
+        setError("Qatra est occupé ou trop lent pour répondre. Réessayez dans un instant.");
+      else setError(e instanceof Error ? e.message : "Erreur inattendue.");
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
   return (
-    <main className="page" style={{ maxWidth: 760 }}>
-      <section className="panel">
-        <div className="today-head">
-          <h2 style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <MessageCircleQuestion size={20} color="var(--drop)" /> Ask Qatra
-          </h2>
+    <main className={`page ${styles.shell}`}>
+      <aside className={styles.controls}>
+        <h1><MessageCircleQuestion size={26} /> Ask Qatra</h1>
+        <div className={styles.art}><Orchard /></div>
+        <label>Parcelle
           <select
             className="select"
-            style={{ width: "auto", minHeight: 36 }}
             value={plotId}
             disabled={busy}
             onChange={(e) => {
               setPlotId(e.target.value);
+              setQ("");
               setMsgs([]);
               setError(null);
             }}
@@ -90,16 +177,37 @@ function Chat({ session }: { session: Session }) {
               </option>
             ))}
           </select>
-        </div>
-        <p className="small muted" style={{ marginTop: -6 }}>
-          Les réponses utilisent les derniers résultats enregistrés pour cette parcelle.
-        </p>
-
+        </label>
+        <label>Langue de réponse
+        <select
+          className="select"
+          value={language}
+          disabled={busy}
+          onChange={(e) => setLanguage(e.target.value as AskLanguage | "")}
+          aria-label="Langue de la réponse"
+        >
+          {LANGUAGES.map((l) => (
+            <option key={l.value || "auto"} value={l.value}>
+              {l.label}
+            </option>
+          ))}
+        </select>
+        </label>
+        <button type="button" className="btn" onClick={clearChat} disabled={busy || loading || !plotId || !msgs.length}>
+          <Plus size={17} /> Nouvelle discussion
+        </button>
+        <Link href={`/ask/performance?plot=${encodeURIComponent(plotId)}`}>
+          <ChartNoAxesCombined size={17} /> Performances
+        </Link>
+      </aside>
+      <section className={styles.conversation} aria-label="Discussion">
         <div className="chat" aria-live="polite">
-          {msgs.length === 0 && (
-            <div className="empty">
-              <MessageCircleQuestion size={26} />
-              <span className="small">Posez une question sur la recommandation du jour.</span>
+          {!loading && msgs.length === 0 && (
+            <div className={styles.welcome}>
+              <Droplets size={32} />
+              <h2>{plotId ? "Que souhaitez-vous savoir ?" : "Ajoutez une parcelle pour commencer"}</h2>
+              {plotId ? <p>Les réponses s’appuient sur les derniers résultats enregistrés pour votre parcelle.</p>
+                : <Link href="/farmer">Mes parcelles</Link>}
             </div>
           )}
           {msgs.map((m) =>
@@ -110,12 +218,16 @@ function Chat({ session }: { session: Session }) {
             ) : (
               <div key={m.id} className="bubble bot">
                 {m.answer && <Reply result={m.answer} />}
+                <Provenance msg={m} />
+                {m.metric_id && <Rating key={m.metric_id} initial={m.helpful ?? null}
+                  token={session.token} plot={plotId} id={m.metric_id} />}
               </div>
             ),
           )}
-          {busy && (
-            <div className="bubble bot">
+          {(busy || loading) && (
+            <div className="bubble bot" role="status">
               <LoaderCircle className="spin" size={16} />
+              <span className="small muted">{loading ? "Chargement de la discussion…" : "Qatra prépare la réponse…"}</span>
             </div>
           )}
           <div ref={end} />
@@ -129,11 +241,12 @@ function Chat({ session }: { session: Session }) {
         )}
 
         <div className="suggestions">
-          {SUGGESTIONS.map((s) => (
-            <button key={s} className="chip" onClick={() => send(s)} disabled={busy || !plotId}>
-              {s}
-            </button>
-          ))}
+          {SUGGESTIONS.map((question, i) => {
+            const Icon = [Droplets, Wind, ScanSearch, Satellite][i];
+            return <button key={question} type="button" onClick={() => send(question)} disabled={busy || loading || !plotId}>
+              <Icon size={17} />{question}
+            </button>;
+          })}
         </div>
 
         <form
@@ -145,17 +258,52 @@ function Chat({ session }: { session: Session }) {
         >
           <input
             className="input"
-            placeholder="Votre question en darija, français, arabe ou anglais"
+            placeholder="Posez votre question…"
             value={q}
+            maxLength={1000}
+            disabled={busy}
             onChange={(e) => setQ(e.target.value)}
             aria-label="Votre question"
           />
-          <button className="btn btn-primary" type="submit" disabled={busy || !q.trim() || !plotId} aria-label="Envoyer">
+          <button className="btn btn-primary" type="submit" disabled={busy || loading || !q.trim() || !plotId} aria-label="Envoyer">
             <SendHorizontal size={17} />
           </button>
         </form>
+        <details className={styles.privacy}>
+          <summary>Mémoire et confidentialité</summary>
+          Votre nom et vos échanges sont conservés par parcelle jusqu’à « Nouvelle discussion ».
+          Les 12 derniers échanges peuvent être transmis au modèle IA, avec les réponses agricoles résumées par sujet.
+        </details>
       </section>
     </main>
+  );
+}
+
+function Rating({ token, plot, id, initial }: { token: string; plot: string; id: number; initial: boolean | null }) {
+  const [value, setValue] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function vote(choice: boolean) {
+    setSaving(true);
+    setFailed(false);
+    try {
+      setValue((await rateAsk(token, plot, id, choice === value ? null : choice)).helpful);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="ask-rating" role="group" aria-label="Cette réponse vous a-t-elle aidé ?">
+      {[true, false].map(choice => (
+        <button type="button" key={String(choice)} className="chip" aria-pressed={value === choice}
+          disabled={saving} onClick={() => vote(choice)}>
+          {value === choice ? "✓ " : ""}{choice ? "Utile" : "Pas utile"}
+        </button>
+      ))}
+      {failed && <span role="alert">Avis non enregistré</span>}
+    </div>
   );
 }
 
@@ -174,6 +322,69 @@ function Reply({ result }: { result: AskAnswer["answer"] }) {
         <summary className="small">Autres langues</summary>
         {languages.filter((lang) => lang !== result.language).map(paragraph)}
       </details>
+      <AnswerSource result={result} />
     </>
+  );
+}
+
+/** Where the answer comes from: stored result, approved sources, and how the text was produced. */
+function Provenance({ msg }: { msg: Msg }) {
+  const sources = msg.sources ?? [];
+  return (
+    <div className="small muted" style={{ marginTop: 8 }}>
+      {msg.mode === "template" && <p style={{ margin: "0 0 4px" }}>Réponse type (modèle de langue indisponible ou réponse refusée).</p>}
+      {msg.mode === "llm" && <p style={{ margin: "0 0 4px" }}>Réponse rédigée par le modèle de langue, vérifiée avant affichage.</p>}
+      {msg.recommendationId === null && msg.answer?.evidence === "unavailable" && <p style={{ margin: "0 0 4px" }}>Aucun calcul enregistré pour cette parcelle.</p>}
+      {sources.length > 0 && (
+        <details>
+          <summary style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <BookOpen size={14} /> Sources ({sources.length})
+          </summary>
+          <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+            {sources.map((src) => (
+              <li key={src.id}>
+                {src.url && /^https?:\/\//.test(src.url) ? (
+                  <a href={src.url} target="_blank" rel="noopener noreferrer">
+                    {src.title || src.id}
+                  </a>
+                ) : (
+                  src.title || src.id
+                )}
+                {src.section ? ` — ${src.section}` : ""}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
+const providerNames = { gemini: "Gemini", grok: "Grok", local: "Ollama" };
+
+function AnswerSource({ result }: { result: AskAnswer["answer"] }) {
+  const { source, provider, model, model_lookup: lookup, evidence } = result;
+  const generated = source === "gemini" || source === "grok" || source === "local";
+  const engine = provider ?? (generated ? source : null);
+  const name = engine ? providerNames[engine] : null;
+  const label = model?.startsWith("gemini-")
+    ? model.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ")
+    : model && name ? `${name} (${model})` : name;
+  const fallback = source === "fallback";
+  const Icon = fallback ? CircleAlert : evidence === "stored" ? Database : generated ? Sparkles : MessageSquare;
+  const color = fallback ? "amber" : evidence === "stored" ? "water" : generated ? "leaf" : "ink-2";
+  const parts = [];
+  if (lookup && label && !generated) parts.push(`Question interprétée par ${label}`);
+  if (fallback) parts.push(label ? `Réponse de secours (${label})` : "Réponse de secours");
+  else if (generated) parts.push(label);
+  else if (source === "template") parts.push("Réponse locale");
+  else parts.push("Source inconnue");
+  if (evidence === "stored") parts.push("Données enregistrées");
+  if (evidence === "unavailable") parts.push("Données indisponibles");
+  return (
+    <small className="answer-source" title={fallback ? "Le modèle n’a pas fourni de réponse exploitable." : undefined}>
+      <Icon size={14} color={`var(--${color})`} aria-hidden="true" />
+      {parts.join(" · ")}
+    </small>
   );
 }

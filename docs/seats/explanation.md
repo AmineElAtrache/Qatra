@@ -29,6 +29,20 @@ Each reply contains the four translations, and `answer` equals the selected one.
 `grounding.py` translates known validator, weather and satellite reason codes.
 Unknown codes and free text are never quoted. Missing inputs stay unknown.
 A validation hold suppresses all irrigation doses, including legacy nested values.
+Satellite, missing-data and spray replies use templates. A stored spray block
+is attributed to wind only when the record includes `wind_blocks_spray`.
+It does not prevent a separate explanation of a validated irrigation dose.
+
+`LLM_config` selects `gemini`, `grok` or `local` (Ollama). For greetings and
+general conversation the provider receives the question and a description of
+what Ask can help with. Recognized standalone name introductions stay local.
+For eligible irrigation questions the provider receives the question and
+available field names such as `[DOSE]` and `[ETC]`. The backend inserts the
+saved values, units and translated labels locally. Missing, repeated or unknown
+fields and generated measurements trigger a local fallback. The `source`
+field identifies the provider, a local `template` or a `fallback` for the
+selected language. Other languages use the local replies.
+Gemini uses `API_KEY_gemini`; Grok uses `GROK_API`.
 
 For a question such as “Comment le NDVI et le NDMI ont-ils évolué ?”, Ask
 reads `temporal_comparison.ndvi_change` and `temporal_comparison.ndmi_change`
