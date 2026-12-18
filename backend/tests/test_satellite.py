@@ -1,12 +1,14 @@
 """Satellite seat tests; all tests are offline and use injected adapters."""
 
 import asyncio
+import hashlib
 import inspect
 import json
 import struct
 import zlib
 from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -332,6 +334,38 @@ def test_stale_offline_scene_is_rejected_without_values():
     assert result.ndvi is None and result.ndwi is None
     assert result.reason == "stale_offline_scene"
     assert result.quality_details["stale_observed_at"] == ["2025-06-01"]
+
+
+def test_explicit_ee_key_takes_precedence_without_replacing_google_defaults(monkeypatch):
+    import os
+
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "other.json")
+    ee = Mock()
+    sat._initialize_ee(ee, "test-project", "/run/secrets/ee.json")
+    ee.ServiceAccountCredentials.assert_called_once_with(key_file="/run/secrets/ee.json")
+    ee.Initialize.assert_called_once_with(credentials=ee.ServiceAccountCredentials.return_value, project="test-project")
+    assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == "other.json"
+
+
+def test_ee_without_a_key_preserves_oauth_and_application_defaults():
+    ee = Mock()
+    sat._initialize_ee(ee, "test-project", "")
+    ee.ServiceAccountCredentials.assert_not_called()
+    ee.Initialize.assert_called_once_with(project="test-project")
+
+
+@pytest.mark.parametrize(("error", "reason"), [
+    ("Project example is not registered to use Earth Engine.", "earth_engine_project_not_registered"),
+    ("API earthengine.googleapis.com has not been used or is disabled.", "earth_engine_api_disabled"),
+    ("User lacks serviceusage.services.use on project example", "earth_engine_permission_denied"),
+    ("Please authorize access for example", "earth_engine_authentication_failed"),
+])
+def test_ee_initialization_returns_only_safe_setup_reasons(error, reason):
+    ee = Mock()
+    ee.Initialize.side_effect = RuntimeError(error)
+    with pytest.raises(sat.EarthEngineUnavailable) as raised:
+        sat._initialize_ee(ee, "test-project", "")
+    assert str(raised.value) == reason
 
 
 def test_earth_engine_failure_is_controlled(monkeypatch):
@@ -975,6 +1009,27 @@ def test_overlay_filename_hashes_plot_geometry_and_scene_pair_without_paths():
     assert len(sat._geometry_digest(sat.validate_polygon(PLOT))) == 64
 
 
+def test_overlay_keeps_room_for_parent_directories_on_windows():
+    name = sat._overlay_filename(
+        "2026-12-16", index_type="ndmi_delta", plot_id="p" * 64,
+        scene_id="earlier__later", geometry_digest="a" * 64,
+    )
+    assert len(name + ".png") <= 150
+
+
+def test_previous_overlay_format_still_supports_exact_and_date_lookup(tmp_path, monkeypatch):
+    # Shorten only the fixture geometry so the previous format fits on Windows.
+    monkeypatch.setattr(sat, "_geometry_digest", lambda geometry: "abc")
+    plot = hashlib.sha256(b"MA-001").hexdigest()
+    scene = hashlib.sha256(b"scene").hexdigest()
+    old = tmp_path / f"ndvi_MA-001_{plot}_abc_2026-12-16_{scene}.png"
+    old.write_bytes(b"saved")
+    query = dict(plot_id="MA-001", geometry=sat.validate_polygon(PLOT), observed="2026-12-16", directory=tmp_path)
+    assert sat.find_overlay_path(**query) == old
+    assert sat.find_overlay_path(**query, scene_id="scene") == old
+    assert sat.find_overlay_path(**query, scene_id="other") is None
+
+
 def test_find_overlay_path_can_resolve_exact_scene_pair(tmp_path):
     geometry = sat.validate_polygon(PLOT)
     expected_name = sat._overlay_filename(
@@ -1000,8 +1055,8 @@ def test_find_overlay_path_can_resolve_exact_scene_pair(tmp_path):
     assert missing is None
 
 
-def test_overlay_failure_returns_null_and_cleans_temporary_file(monkeypatch):
-    overlay_dir = Path("artifacts")
+def test_overlay_failure_returns_null_and_cleans_temporary_file(monkeypatch, tmp_path):
+    overlay_dir = tmp_path
     monkeypatch.setattr(settings, "satellite_overlay_dir", str(overlay_dir))
 
     def fail(*args):
@@ -1017,7 +1072,7 @@ def test_overlay_failure_returns_null_and_cleans_temporary_file(monkeypatch):
         geometry_digest="geometry-a",
     )
     assert result is None
-    assert not any(overlay_dir.glob("ndvi_MA-001_geometry-a_2026-11-01_*.png"))
+    assert not list(overlay_dir.iterdir())
 
 
 def test_observation_bounds_remain_west_south_east_north():

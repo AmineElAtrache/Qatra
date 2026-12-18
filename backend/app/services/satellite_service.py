@@ -8,6 +8,7 @@ interactive login.  Shared-contract fields are exposed by
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -1563,12 +1564,28 @@ def _read_offline_scene(
 
 
 def _initialize_ee(ee: Any, project: str, credentials_path: str) -> None:
-    if credentials_path:
-        os.environ.setdefault("GOOGLE_APPLICATION_CREDENTIALS", credentials_path)
     try:
-        ee.Initialize(project=project)
+        if credentials_path:
+            # Scope the configured key for Earth Engine without changing the
+            # process-wide credentials used by other Google integrations.
+            credentials = ee.ServiceAccountCredentials(key_file=credentials_path)
+            ee.Initialize(credentials=credentials, project=project)
+        else:
+            # Preserve interactive Earth Engine sign-ins and application defaults.
+            ee.Initialize(project=project)
     except Exception as exc:
-        raise EarthEngineUnavailable("earth_engine_authentication_failed") from exc
+        # The SDK wraps project setup failures in EEException. Expose only
+        # stable reason codes, never the provider's project or account details.
+        message = str(exc).lower()
+        if "not registered to use earth engine" in message:
+            reason = "earth_engine_project_not_registered"
+        elif "earthengine.googleapis.com" in message and ("disabled" in message or "not been used" in message):
+            reason = "earth_engine_api_disabled"
+        elif "serviceusage.services.use" in message or "permission denied" in message or "required permission" in message:
+            reason = "earth_engine_permission_denied"
+        else:
+            reason = "earth_engine_authentication_failed"
+        raise EarthEngineUnavailable(reason) from exc
 
 
 def _render_overlay(
@@ -1602,9 +1619,6 @@ def _render_overlay(
         ).getThumbURL({"region": region, "dimensions": 1024, "format": "png"})
         # A UUID staging name avoids collisions between workers. The final
         # replace is atomic on the same filesystem.
-        # The final filename carries full plot, geometry, and scene hashes and
-        # can approach the filesystem's per-component limit. Keep the staging
-        # component short instead of appending another UUID to that filename.
         temporary_path = output_dir / f".overlay-{uuid.uuid4().hex}.tmp"
         urllib.request.urlretrieve(url, str(temporary_path))
         os.replace(temporary_path, output)
@@ -1675,14 +1689,27 @@ def _safe_filename_token(value: str | None, fallback: str) -> str:
 
 
 def _plot_filename_token(plot_id: str | None) -> str:
+    """Plot token used by previously saved overlays."""
     if not plot_id:
         return "plot-no-id"
     original = str(plot_id)
-    # Keep the complete identity digest while bounding the slug so even a
-    # delta-map filename plus its extension stays within common path limits.
     slug = _safe_filename_token(original, "plot")[:32]
     identity = hashlib.sha256(original.encode("utf-8")).hexdigest()
     return f"{slug}_{identity}"
+
+
+def _overlay_digest(value: str) -> str:
+    # Preserve all SHA-256 bits in a compact, case-insensitive filename.
+    digest = hashlib.sha256(value.encode("utf-8")).digest()
+    return base64.b32encode(digest).decode("ascii").rstrip("=")
+
+
+def _overlay_prefix(index_type: str, plot_id: str | None, geometry_digest: str | None, date_token: str) -> str:
+    # Hash the plot and geometry together to leave room for the parent path
+    # on Windows. The human-readable slug is never used as the identity.
+    slug = _safe_filename_token(plot_id, "plot")[:12]
+    identity = _overlay_digest(json.dumps([plot_id, geometry_digest], separators=(",", ":")))
+    return f"{index_type}_{slug}_{identity}_{date_token}_"
 
 
 def _overlay_filename(
@@ -1695,10 +1722,9 @@ def _overlay_filename(
 ) -> str:
     """Return a safe deterministic filename scoped to plot, geometry, and scene."""
     index_type, _, _ = _overlay_spec(index_type)
-    geometry_token = _safe_filename_token(geometry_digest, "unknown-geometry")
-    scene_digest = hashlib.sha256((scene_id or "unknown-scene").encode("utf-8")).hexdigest()
-    plot_token = _plot_filename_token(plot_id)
-    return f"{index_type}_{plot_token}_{geometry_token}_{_safe_filename_token(observed, 'unknown-date')}_{scene_digest}"
+    date_token = _safe_filename_token(observed, "unknown-date")
+    prefix = _overlay_prefix(index_type, plot_id, geometry_digest, date_token)
+    return prefix + _overlay_digest(scene_id or "unknown-scene")
 
 
 def _overlay_spec(index_type: str) -> tuple[str, tuple[str, ...], str]:
@@ -1754,24 +1780,30 @@ def find_overlay_path(
     if not root.is_dir():
         return None
     date_token = _safe_filename_token(observed, "unknown-date")
+    geometry_digest = _geometry_digest(geometry)
+    prefix = _overlay_prefix(index_type, plot_id, geometry_digest, date_token)
+    previous_prefix = f"{index_type}_{_plot_filename_token(plot_id)}_{geometry_digest}_{date_token}_"
     if scene_id is not None:
-        candidate = root / f"{_overlay_filename(observed, index_type=index_type, plot_id=plot_id, scene_id=scene_id, geometry_digest=_geometry_digest(geometry))}.png"
-        try:
-            return candidate if candidate.is_file() and candidate.resolve().parent == root else None
-        except OSError:
-            return None
+        scene = scene_id or "unknown-scene"
+        for name in (prefix + _overlay_digest(scene), previous_prefix + hashlib.sha256(scene.encode()).hexdigest()):
+            candidate = root / f"{name}.png"
+            try:
+                if candidate.is_file() and candidate.resolve().parent == root:
+                    return candidate
+            except OSError:
+                continue
+        return None
 
     # Legacy callers that do not know a scene identifier retain date-scoped
     # lookup compatibility. New authenticated delivery should always pass the
     # trusted scene ID (or earlier__later pair) for exact artifact selection.
-    new_prefix = f"{index_type}_{_plot_filename_token(plot_id)}_{_geometry_digest(geometry)}_{date_token}_"
     legacy_prefix = (
         f"{index_type}_{_safe_filename_token(plot_id, 'plot')}_"
-        f"{_geometry_digest(geometry)[:12]}_{date_token}_"
+        f"{geometry_digest[:12]}_{date_token}_"
     )
-    for prefix in (new_prefix, legacy_prefix):
+    for pattern in (prefix, previous_prefix, legacy_prefix):
         try:
-            candidates = sorted(root.glob(f"{prefix}*.png"), key=lambda item: item.stat().st_mtime, reverse=True)
+            candidates = sorted(root.glob(f"{pattern}*.png"), key=lambda item: item.stat().st_mtime, reverse=True)
         except OSError:
             continue
         for candidate in candidates:
