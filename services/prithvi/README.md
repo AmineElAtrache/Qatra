@@ -33,6 +33,31 @@ print(grid.crs, grid.ee_crs_transform, grid.grid_id)
 
 Shapely and pyproj are declared by the service. The test image's runtime availability was not independently checked in this task; import them to verify before running the offline suite. No Earth Engine authentication or model weights are needed by spatial tests.
 
+## Phase 1B.2 HLS discovery (metadata and quality only)
+
+Public entry point:
+
+```python
+discover_hls(plot_id, geojson, start_date, end_date, config, ee_client=None) -> dict
+initialize_earth_engine(client=None, *, project_id=None)
+```
+
+Pass the analysis config keys `min_parcel_valid_pct`, `min_context_valid_pct`, `max_acquisitions`, and `min_reference_acquisitions`. The function validates plot/date/geometry inputs, builds one shared spatial grid, then searches `NASA/HLS/HLSS30/v002`. The end date is inclusive. By default the SDK initializes from `GEE_PROJECT_ID` without interactive authentication; tests can inject a provider implementing `discover(context_geometry, grid, start_date, end_date, source, bands, limit)`. Provider rows contain scene ID, UTC date/timestamp, band names, parcel valid percent and context valid percent. This phase does not download imagery or run the model.
+
+Quality uses `Fmask.bitwiseAnd(31).eq(0)` and the intersection of all six band masks. The bit meanings are: 0 reserved, 1 cloud, 2 adjacent to cloud/shadow, 3 cloud shadow, 4 snow/ice, 5 water, and 6–7 aerosol level. Thus water bit 5 alone remains usable, and aerosol bits are not explicitly filtered by this mask. Pixels outside a scene footprint are unmasked to zero before unweighted fixed-grid reductions, so parcel/context percentages use pixel-center coverage. Parcel and context coverage thresholds are independent; patch shared coverage remains a pipeline analysis parameter. A null parcel reduction means there were no parcel grid pixel centers and is rejected as unavailable quality, not assigned fabricated coverage.
+
+Discovery orders scenes recent-first with scene ID as a deterministic tie-break before applying the provider `search_limit` (default 500). `provider_search_truncated` and `discovery_exhaustive` describe provider-side truncation; `acquisition_selection_truncated` describes the max acquisition limit. Discovery selects at most one quality-eligible scene per UTC date and returns selected acquisitions chronologically. Same-day candidates are ranked by context coverage, parcel coverage, then lexicographically greatest scene ID. A superseded eligible scene remains `quality_eligible=true` and has a separate selection rejection reason. Thus the latest selected eligible date is the target and all earlier selected dates are historical references. This recent-first sample is not seasonally representative by design.
+
+The older `acquire(...)` function remains the Phase 1A offline/download path and still contains its previous independent grid/quality logic. Phase 1B.3 must replace that duplication by reusing `discover_hls()` and its `SpatialGrid`; this phase intentionally does not change or download through the legacy function. The current internal service still calls the legacy path, so callers must not assume it is the new metadata-only discovery contract.
+
+Example response shape:
+
+```json
+{"plot_id":"MA-004","requested_date_range":{"start":"2026-12-01","end":"2026-12-19","end_inclusive":true},"collection":"NASA/HLS/HLSS30/v002","available_scene_count":12,"evaluated_scene_count":12,"eligible_scene_count":9,"selected_scene_count":9,"target_date":"2026-12-18","historical_reference_dates":["2026-12-01","2026-12-03"],"execution_status":"partial","missing_data_reasons":["insufficient_historical_references"]}
+```
+
+Run offline tests from the service directory with `python -m pytest -q --basetemp=/tmp/prithvi-pytest tests`; mocked discovery does not require credentials or network access.
+
 ## AGRI-001 regression
 
 Run the offline regression using the existing `qatra-prithvi:latest` image, bind mounting this service and the external `model/data_agri_001` dataset. The expected reference is 20 dates ending 2026-12-13, 19 historical references, 99.308434% shared valid coverage, 194 valid patches, embedding cube `(20,14,14,192)`, one Prithvi anomaly, zero NDVI anomalies, one NDMI anomaly, zero overlap, Prithvi max z-score 5.259023. Compare raster pixel arrays, geotransform, CRS and NoData masks with `results_agri_001_full`; do not tune thresholds to match.

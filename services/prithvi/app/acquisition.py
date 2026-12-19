@@ -4,11 +4,11 @@ import json, math
 from datetime import date, timedelta
 from pathlib import Path
 import requests
-from dataclasses import dataclass, asdict
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
+import shapely
 from shapely.geometry import shape, box, mapping
-from shapely.ops import transform as transform_geometry
 from pyproj import Transformer
 
 BANDS = ["B2", "B3", "B4", "B8A", "B11", "B12"]
@@ -35,6 +35,9 @@ class SpatialGrid:
     patch_resolution_m: float
     geometry_id: str
     grid_id: str
+
+    def to_dict(self):
+        return {k:(list(v) if isinstance(v,tuple) else v) for k,v in self.__dict__.items()}
 
 def validate_plot_id(plot_id: str) -> str:
     if not isinstance(plot_id,str) or not plot_id or len(plot_id)>64 or plot_id in {".",".."} or not all(c.isalnum() or c in "-_" for c in plot_id):
@@ -89,7 +92,7 @@ def build_spatial_grid(geojson, *, resolution_m=30, width=224, height=224, patch
         raise SpatialInputError("invalid_grid_parameters")
     center=geom.centroid; lon,lat=float(center.x),float(center.y); crs=select_utm_crs(lon,lat)
     project=Transformer.from_crs("EPSG:4326",crs,always_xy=True).transform
-    projected=transform_geometry(project,geom); cx,cy=project(lon,lat)
+    projected=shapely.transform(geom,project,interleaved=False); cx,cy=project(lon,lat)
     halfx=width*resolution_m/2; halfy=height*resolution_m/2
     xmin,ymin,xmax,ymax=cx-halfx,cy-halfy,cx+halfx,cy+halfy
     context=box(xmin,ymin,xmax,ymax)
@@ -98,7 +101,123 @@ def build_spatial_grid(geojson, *, resolution_m=30, width=224, height=224, patch
     geometry_id=hashlib.sha256(geom.wkb).hexdigest()[:16]
     gid=hashlib.sha256(json.dumps([geometry_id,crs,affine,width,height,patch_size],separators=(",",":")).encode()).hexdigest()[:16]
     inverse=Transformer.from_crs(crs,"EPSG:4326",always_xy=True).transform
-    return SpatialGrid(crs,affine,affine,(xmin,ymin,xmax,ymax),mapping(transform_geometry(inverse,context)),width,height,float(resolution_m),(lon,lat),(float(cx),float(cy)),float(projected.area),float(context.area),patch_size,float(resolution_m*patch_size),geometry_id,gid)
+    return SpatialGrid(crs,affine,affine,(xmin,ymin,xmax,ymax),mapping(shapely.transform(context,inverse,interleaved=False)),width,height,float(resolution_m),(lon,lat),(float(cx),float(cy)),float(projected.area),float(context.area),patch_size,float(resolution_m*patch_size),geometry_id,gid)
+
+def initialize_earth_engine(client=None, *, project_id=None):
+    """Initialize non-interactively, or return an injected provider for tests."""
+    if client is not None: return client
+    import os
+    project_id=project_id or os.environ.get("GEE_PROJECT_ID")
+    if not project_id: raise RuntimeError("earth_engine_project_not_configured")
+    try: import ee
+    except ImportError as exc: raise RuntimeError("earth_engine_dependency_unavailable") from exc
+    try:
+        # Initialize is non-interactive and preserves the SDK's configured
+        # credential chain; repeated calls reuse the process session.
+        ee.Initialize(project=project_id)
+        return ee
+    except Exception as exc: raise RuntimeError("earth_engine_initialization_failed") from exc
+
+def discover_hls(plot_id, geojson, start_date, end_date, config, ee_client=None):
+    """Discover/assess HLS S30 scenes. Injected clients implement ``discover``.
+
+    Returns a JSON-compatible report; this phase does not download imagery.
+    """
+    plot_id=validate_plot_id(plot_id); start,end=validate_date_range(start_date,end_date)
+    grid=build_spatial_grid(geojson,resolution_m=float(config.get("resolution",30)),width=int(config.get("image_size",224)),height=int(config.get("image_size",224)),patch_size=int(config.get("patch_size",16)))
+    parcel_min=float(config.get("min_parcel_valid_pct",90)); context_min=float(config.get("min_context_valid_pct",90))
+    max_count=int(config.get("max_acquisitions",20)); search_limit=int(config.get("search_limit",500)); min_refs=int(config.get("min_reference_acquisitions",8))
+    if not (0<parcel_min<=100 and 0<context_min<=100 and 1<=max_count<=100 and max_count<=search_limit<=2000 and min_refs>=3): raise SpatialInputError("invalid_discovery_configuration")
+    try:
+        client=initialize_earth_engine(ee_client)
+        if hasattr(client,"discover"):
+            response=client.discover(context_geometry=grid.context_geometry,grid=grid.to_dict(),start_date=start,end_date=end_exclusive(end),source=SOURCE,bands=BANDS+ ["Fmask"],limit=search_limit)
+            records=list(response.get("scenes",[])); available=int(response.get("available_scene_count",len(records))); truncated=bool(response.get("search_truncated",available>len(records)))
+        else:
+            records,available,truncated=_discover_ee(client,grid,geojson,start,end,search_limit)
+    except SpatialInputError: raise
+    except RuntimeError as exc:
+        return _discovery_empty(plot_id,start,end,grid,"provider_error",str(exc))
+    except Exception as exc:
+        return _discovery_empty(plot_id,start,end,grid,"provider_error",type(exc).__name__)
+    provider_truncated=bool(truncated and available>len(records))
+    normalized=[]; rejected=[]
+    for row in records:
+        reason=None; timestamp=None
+        try:
+            day=str(row["date"]); date.fromisoformat(day)
+            if not row.get("scene_id") or not isinstance(row.get("scene_id"),str): reason="missing_scene_identifier"
+            elif not start.isoformat()<=day<=end.isoformat(): reason="outside_requested_date_range"
+            timestamp=row.get("timestamp_utc")
+            if timestamp is not None:
+                parsed=datetime.fromisoformat(str(timestamp).replace("Z","+00:00"))
+                if parsed.tzinfo is None: reason=reason or "invalid_scene_metadata"
+                else: timestamp=parsed.astimezone(timezone.utc).isoformat()
+            else: reason=reason or "invalid_scene_metadata"
+            bands=set(row.get("bands",BANDS+["Fmask"]))
+            missing=[b for b in BANDS+["Fmask"] if b not in bands]
+            if missing and reason is None: reason="missing_required_bands"
+            p=row.get("parcel_valid_pixel_pct"); c=row.get("context_valid_pixel_pct")
+            if reason is None:
+                if p is None: reason="parcel_has_no_grid_pixel_centers"
+                elif c is None: reason="context_quality_unavailable"
+                elif not math.isfinite(float(p)) or not math.isfinite(float(c)) or not 0<=float(p)<=100 or not 0<=float(c)<=100: reason="invalid_quality_percentage"
+                elif float(p)<parcel_min: reason="parcel_coverage_below_threshold"
+                elif float(c)<context_min: reason="context_coverage_below_threshold"
+        except Exception: reason="invalid_scene_metadata"
+        p=row.get("parcel_valid_pixel_pct"); c=row.get("context_valid_pixel_pct")
+        p=float(p) if isinstance(p,(int,float)) and math.isfinite(float(p)) else None
+        c=float(c) if isinstance(c,(int,float)) and math.isfinite(float(c)) else None
+        item={"date":row.get("date"),"timestamp_utc":timestamp,"scene_id":row.get("scene_id"),"source":SOURCE,"properties":row.get("properties",{}),"bands":row.get("bands",[]),"parcel_valid_pixel_pct":p,"context_valid_pixel_pct":c,"quality_eligible":reason is None,"selected":False}
+        if reason: item["rejection_reason"]=reason; rejected.append(item)
+        else: normalized.append(item)
+    # One per UTC date: highest context coverage, then parcel coverage, then lexical scene ID.
+    by_date={}
+    for item in normalized:
+        key=item["date"]; score=(float(item["context_valid_pixel_pct"]),float(item["parcel_valid_pixel_pct"]),str(item["scene_id"] or ""))
+        if key not in by_date or score>by_date[key][0]: by_date[key]=(score,item)
+    ranked=[v[1] for v in sorted(by_date.values(),key=lambda x:(x[1]["date"],x[1]["scene_id"] or ""),reverse=True)]
+    eligible_scene_count=len(normalized); eligible_dates=len(ranked); selected=list(reversed(ranked[:max_count])); truncated=truncated or eligible_dates>max_count
+    selected_ids={x["scene_id"] for x in selected}
+    selected=[{**x,"selected":True} for x in selected]
+    for item in normalized:
+        if item["scene_id"] not in selected_ids:
+            item={**item,"selected":False,"selection_rejection_reason":"superseded_or_outside_recent_limit"}; rejected.append(item)
+    references=selected[:-1] if selected else []; target=selected[-1] if selected else None
+    if not records: status="unavailable"; missing=["no_scenes_found"]
+    elif not normalized: status="unavailable"; missing=["no_eligible_scenes"]
+    elif len(selected)<2: status="unavailable"; missing=["insufficient_acquisitions"]
+    elif len(references)<min_refs: status="partial"; missing=["insufficient_historical_references"]
+    else: status="complete"; missing=[]
+    return {"plot_id":plot_id,"requested_date_range":{"start":start.isoformat(),"end":end.isoformat(),"end_inclusive":True},"spatial_grid":grid.to_dict(),"collection":SOURCE,"spectral_bands":BANDS,"quality_band":"Fmask","quality_mask":"Fmask.bitwiseAnd(31).eq(0) AND all six spectral band masks.","fmask_bits":{"0":"reserved","1":"cloud","2":"adjacent to cloud/shadow","3":"cloud shadow","4":"snow/ice","5":"water","6-7":"aerosol level"},"aerosol_handling":"Aerosol bits 6-7 are not explicitly filtered by the current bitwiseAnd(31) mask.","available_scene_count":available,"evaluated_scene_count":len(records),"eligible_scene_count":eligible_scene_count,"selected_scene_count":len(selected),"search_limit":search_limit,"provider_search_truncated":provider_truncated,"acquisition_selection_truncated":eligible_dates>max_count,"discovery_exhaustive":not provider_truncated,"selection_policy":"recent_first_one_per_UTC_date; maximize context coverage, then parcel coverage, then lexicographically greatest scene_id","rejected_scenes":rejected,"selected_scenes":selected,"target_date":target["date"] if target else None,"historical_reference_dates":[x["date"] for x in references],"execution_status":status,"missing_data_reasons":missing}
+
+def end_exclusive(day): return (day+timedelta(days=1)).isoformat()
+
+def _discovery_empty(plot_id,start,end,grid,status,reason):
+    return {"plot_id":plot_id,"requested_date_range":{"start":start.isoformat(),"end":end.isoformat(),"end_inclusive":True},"spatial_grid":grid.to_dict(),"collection":SOURCE,"spectral_bands":BANDS,"quality_band":"Fmask","available_scene_count":0,"evaluated_scene_count":0,"eligible_scene_count":0,"selected_scene_count":0,"search_truncated":False,"rejected_scenes":[],"selected_scenes":[],"target_date":None,"historical_reference_dates":[],"execution_status":status,"missing_data_reasons":[reason]}
+
+def _discover_ee(ee,grid,geojson,start,end,limit):
+    parcel_geometry=ee.Geometry(validate_geometry(geojson).__geo_interface__)
+    context=ee.Geometry.Rectangle(list(grid.bounds),proj=grid.crs,geodesic=False)
+    col=ee.ImageCollection(SOURCE).filterBounds(context).filterDate(start.isoformat(),end_exclusive(end)).sort("system:index").sort("system:time_start",False)
+    available=int(col.size().getInfo()); limited=col.limit(limit)
+    def summarize(image):
+        image=ee.Image(image); names=image.bandNames(); required=ee.List(BANDS+["Fmask"])
+        missing=required.removeAll(names)
+        base={"scene_id":image.get("system:index"),"timestamp":image.get("system:time_start"),"date":image.date().format("YYYY-MM-dd"),"bands":names,"missing":missing}
+        def summarize(_):
+            # Fmask bits 0-4 invalidate; water bit 5 alone remains usable.
+            mask=image.select("Fmask").bitwiseAnd(31).eq(0).And(image.select(BANDS).mask().reduce(ee.Reducer.min())).unmask(0,False).rename("valid")
+            reducer=ee.Reducer.mean().unweighted()
+            parcel=mask.reduceRegion(reducer,parcel_geometry,crs=grid.crs,crsTransform=list(grid.ee_crs_transform),maxPixels=1000000).get("valid")
+            context_pct=mask.reduceRegion(reducer,context,crs=grid.crs,crsTransform=list(grid.ee_crs_transform),maxPixels=1000000).get("valid")
+            return ee.Feature(None,ee.Dictionary(base).combine({"parcel":parcel,"context":context_pct}))
+        def absent(_): return ee.Feature(None,ee.Dictionary(base).combine({"parcel":None,"context":None}))
+        return ee.Feature(ee.Algorithms.If(missing.size().gt(0),absent(None),summarize(None)))
+    features=limited.map(summarize).getInfo().get("features",[]); rows=[]
+    for f in features:
+        p=f.get("properties",{}); ts=p.get("timestamp"); rows.append({"scene_id":p.get("scene_id"),"date":p.get("date"),"timestamp_utc":datetime.fromtimestamp(ts/1000,timezone.utc).isoformat() if ts is not None else None,"bands":p.get("bands",[]),"parcel_valid_pixel_pct":None if p.get("parcel") is None else float(p["parcel"])*100,"context_valid_pixel_pct":None if p.get("context") is None else float(p["context"])*100,"properties":{"missing_bands":p.get("missing",[])}})
+    return rows,available,available>len(rows)
 
 def acquire(geometry: dict, plot_id: str, start_date: date, end_date: date,
             output_dir: Path, *, min_parcel_valid_pct=90, min_context_valid_pct=90,
