@@ -7,25 +7,53 @@ import math
 import os
 import re
 import sys
+import stat
 import time
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any, Callable, Literal, Mapping
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+import rasterio
+from rasterio.windows import Window
+from PIL import Image
 
 from .acquisition import BANDS, prepare_hls_dataset, validate_date_range, validate_geometry, validate_plot_id
-from .pipeline import load_analysis_config, run_analysis
+from .pipeline import LIMITATIONS, load_analysis_config, run_analysis
 from .preprocessing import HLSPreprocessor
 from .feature_extractor import PrithviFeatureExtractor
-from .schemas import AnalysisJobAccepted, AnalysisJobRecord, AnalysisRequest, HealthResponse, ModelInfoResponse, ReadyResponse
+from .schemas import (
+    AnalysisJobAccepted, AnalysisJobRecord, AnalysisRequest, ArtifactCatalogItem,
+    ArtifactCatalogResponse, ArtifactManifestEntry, HealthResponse, ModelInfoResponse,
+    ReadyResponse, ScientificReportResponse,
+)
 from .job_manager import AnalysisJobManager, JobManagerStopping, JobPersistenceError, JobQueueFull
 
 logger = logging.getLogger("qatra.prithvi.service")
 LifecycleState = Literal["initializing", "ready", "failed", "stopping"]
 ModelLoader = Callable[["ServiceSettings"], Any]
+
+_ARTIFACTS = {
+    "change_map": ("change/prithvi_change_map.tif", "Prithvi change map", "change_map", "image/tiff"),
+    "change_patch_coverage": ("change/patch_valid_coverage.tif", "Change patch coverage", "quality_map", "image/tiff"),
+    "prithvi_anomaly_zscore": ("anomaly/anomaly_zscore.tif", "Prithvi anomaly z-score", "anomaly_map", "image/tiff"),
+    "prithvi_anomaly_mask": ("anomaly/anomaly_mask.tif", "Prithvi anomaly mask", "anomaly_map", "image/tiff"),
+    "anomaly_quality_class": ("anomaly/anomaly_quality_class.tif", "Anomaly quality class", "quality_map", "image/tiff"),
+    "anomaly_patch_coverage": ("anomaly/patch_valid_coverage.tif", "Anomaly patch coverage", "quality_map", "image/tiff"),
+    "neighborhood_quality": ("anomaly/neighborhood_quality.tif", "Neighborhood quality", "quality_map", "image/tiff"),
+    "ndvi_anomaly_zscore": ("comparison/ndvi_anomaly_zscore.tif", "NDVI anomaly z-score", "comparison_map", "image/tiff"),
+    "ndmi_anomaly_zscore": ("comparison/ndmi_anomaly_zscore.tif", "NDMI anomaly z-score", "comparison_map", "image/tiff"),
+    "anomaly_comparison": ("comparison/anomaly_comparison.tif", "Anomaly comparison", "comparison_map", "image/tiff"),
+    "advanced_satellite_analysis": ("advanced_satellite_analysis.png", "Advanced satellite analysis", "visualization", "image/png"),
+    "anomaly_explanation": ("explanation/anomaly_explanation.json", "Anomaly evidence", "anomaly_evidence", "application/json"),
+}
+_ARTIFACTS_BY_PATH = {entry[0]: (key, *entry[1:]) for key, entry in _ARTIFACTS.items()}
+_LEGITIMATE_UNAVAILABLE_REASONS = {"no_scenes_found", "no_eligible_scenes"}
+_MAX_REPORT_BYTES = 32 * 1024 * 1024
 
 
 def _production_acquirer(analysis_config_path: Path) -> Callable[..., dict]:
@@ -44,6 +72,195 @@ def _production_acquirer(analysis_config_path: Path) -> Callable[..., dict]:
             plot_id, geometry, start_date, end_date, config, output_dir,
         )
     return acquire_for_analysis
+
+
+def _safe_report_value(value: Any, key: str = "") -> None:
+    forbidden_key = re.compile(r"(?i)(password|secret|credential|token|url|traceback|exception|raw.?error|error.?detail|error.?message|provider.?error|(^|_)error($|_))")
+    if forbidden_key.search(key):
+        raise ValueError("unsafe_report_content")
+    if isinstance(value, dict):
+        for child_key, child in value.items():
+            _safe_report_value(child, str(child_key))
+    elif isinstance(value, list):
+        for child in value:
+            _safe_report_value(child, key)
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("nonfinite_report_value")
+    elif isinstance(value, str):
+        if re.search(r"(?i)(https?://|file://|[A-Z]:[\\/]|\\\\)", value) or value.startswith("/") or re.search(r"(?:^|\s)/[A-Za-z0-9_.-]+/", value):
+            raise ValueError("unsafe_report_content")
+
+
+def _job_output_directory(manager: AnalysisJobManager, record: AnalysisJobRecord) -> Path:
+    job_root = manager._job_directory(record.analysis_id)
+    output = job_root / "output"
+    if output.is_symlink():
+        raise ValueError("unsafe_output_directory")
+    resolved_job = job_root.resolve(strict=True)
+    resolved_output = output.resolve()
+    if resolved_output.parent != resolved_job or resolved_job.parent != manager.jobs_root.resolve():
+        raise ValueError("unsafe_output_directory")
+    return output
+
+
+def _verified_output_file(output_root: Path, relative: str, *, expected_size: int | None = None) -> Path:
+    if not isinstance(relative, str) or "\\" in relative or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", relative):
+        raise ValueError("invalid_artifact_manifest")
+    rel = PurePosixPath(relative)
+    if rel.is_absolute() or any(part in {"", ".", ".."} for part in rel.parts):
+        raise ValueError("invalid_artifact_manifest")
+    root = output_root.resolve(strict=True)
+    if output_root.is_symlink() or not output_root.is_dir():
+        raise ValueError("unsafe_output_directory")
+    candidate = output_root
+    for part in rel.parts:
+        candidate = candidate / part
+        if candidate.is_symlink():
+            raise ValueError("unsafe_artifact_path")
+    resolved = candidate.resolve(strict=True)
+    if root not in resolved.parents:
+        raise ValueError("unsafe_artifact_path")
+    info = candidate.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size <= 0 or getattr(info, "st_nlink", 1) != 1:
+        raise ValueError("invalid_artifact_file")
+    if expected_size is not None and info.st_size != expected_size:
+        raise ValueError("artifact_manifest_size_mismatch")
+    return candidate
+
+
+def _validated_manifest(output_root: Path, payload: dict) -> list[dict[str, Any]]:
+    manifest = payload.get("artifact_manifest")
+    if not isinstance(manifest, list):
+        raise ValueError("invalid_artifact_manifest")
+    seen: set[str] = set()
+    validated = []
+    for raw in manifest:
+        if not isinstance(raw, dict) or not isinstance(raw.get("artifact_id"), str) or isinstance(raw.get("size_bytes"), bool) or not isinstance(raw.get("size_bytes"), int):
+            raise ValueError("invalid_artifact_manifest")
+        entry = ArtifactManifestEntry.model_validate(raw)
+        if entry.artifact_id in seen:
+            raise ValueError("duplicate_artifact_manifest_entry")
+        seen.add(entry.artifact_id)
+        path = _verified_output_file(output_root, entry.artifact_id, expected_size=entry.size_bytes)
+        if entry.artifact_id in _ARTIFACTS_BY_PATH:
+            _validate_supported_artifact(path, entry.artifact_id)
+        validated.append(entry.model_dump())
+    return validated
+
+
+def _validate_supported_artifact(path: Path, relative: str) -> None:
+    if relative.endswith(".tif"):
+        with rasterio.open(path) as raster:
+            if raster.driver != "GTiff" or raster.count < 1 or raster.width < 1 or raster.height < 1:
+                raise ValueError("invalid_geotiff_artifact")
+            raster.read(1, window=Window(0, 0, 1, 1))
+    elif relative.endswith(".png"):
+        with Image.open(path) as image:
+            image.verify()
+    elif relative.endswith(".json"):
+        value = json.loads(path.read_text(encoding="utf-8"), parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite_json_value")))
+        _safe_report_value(value)
+
+
+def _unavailable_report(record: AnalysisJobRecord) -> dict[str, Any]:
+    reason = next((x for x in record.missing_data_reasons if x in _LEGITIMATE_UNAVAILABLE_REASONS), None)
+    if reason is None or record.report_generated:
+        raise HTTPException(status_code=500, detail="scientific_report_missing")
+    component = {"status": "unavailable", "reason": reason}
+    return {
+        "analysis_id": record.analysis_id,
+        "pipeline_analysis_id": None,
+        "plot_id": record.plot_id,
+        "model": "Prithvi-EO-2.0-tiny-TL",
+        "model_version": "pretrained",
+        "execution_status": "unavailable",
+        "status": "unavailable",
+        "scientific_maturity": "experimental",
+        "acquisition_dates": [],
+        "target_date": None,
+        "historical_reference_dates": [],
+        "acquisition_metadata": [],
+        "quality": [],
+        "spatial": {},
+        "model_config": {},
+        "change_detection": dict(component),
+        "anomaly_detection": dict(component),
+        "ndvi_ndmi_comparison": dict(component),
+        "visualization": dict(component),
+        "anomaly_evidence": dict(component),
+        "artifact_manifest": [],
+        "missing_data_reasons": list(record.missing_data_reasons),
+        "scientific_limitations": list(LIMITATIONS),
+        "provider_search_truncated": record.provider_search_truncated,
+        "acquisition_selection_truncated": record.acquisition_selection_truncated,
+    }
+
+
+def _load_completed_report(manager: AnalysisJobManager, record: AnalysisJobRecord) -> tuple[dict[str, Any], Path | None]:
+    try:
+        output = _job_output_directory(manager, record)
+    except (OSError, ValueError):
+        raise HTTPException(status_code=500, detail="scientific_report_invalid") from None
+    report_path = output / "report.json"
+    if report_path.is_symlink():
+        raise HTTPException(status_code=500, detail="scientific_report_invalid")
+    if not report_path.exists():
+        return _unavailable_report(record), None
+    try:
+        report_file = _verified_output_file(output, "report.json")
+        if report_file.stat().st_size > _MAX_REPORT_BYTES:
+            raise ValueError("scientific_report_too_large")
+        payload = json.loads(
+            report_path.read_text(encoding="utf-8"),
+            parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite_json_value")),
+        )
+        if not isinstance(payload, dict):
+            raise ValueError("invalid_scientific_report")
+        _safe_report_value(payload)
+        if payload.get("analysis_id") != str(record.analysis_id) or payload.get("plot_id") != record.plot_id:
+            raise ValueError("scientific_report_identity_mismatch")
+        if payload.get("status") != record.scientific_report_status or payload.get("execution_status") != record.scientific_report_status:
+            raise ValueError("scientific_report_status_mismatch")
+        if type(payload.get("provider_search_truncated")) is not bool or payload["provider_search_truncated"] != record.provider_search_truncated:
+            raise ValueError("scientific_report_truncation_mismatch")
+        if type(payload.get("acquisition_selection_truncated")) is not bool or payload["acquisition_selection_truncated"] != record.acquisition_selection_truncated:
+            raise ValueError("scientific_report_truncation_mismatch")
+        reasons = payload.get("missing_data_reasons")
+        if not isinstance(reasons, list) or not set(record.missing_data_reasons).issubset(reasons):
+            raise ValueError("scientific_report_missing_reason_mismatch")
+        manifest = _validated_manifest(output, payload)
+        payload["artifact_manifest"] = [entry for entry in manifest if entry["artifact_id"] in _ARTIFACTS_BY_PATH]
+        response = ScientificReportResponse.model_validate(payload).model_dump(mode="json", by_alias=True)
+        return response, output
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=500, detail="scientific_report_invalid") from None
+
+
+def _catalog_items(analysis_id: uuid.UUID, payload: dict, output_root: Path) -> ArtifactCatalogResponse:
+    items = []
+    for entry in payload.get("artifact_manifest", []):
+        mapping = _ARTIFACTS_BY_PATH.get(entry["artifact_id"])
+        if mapping is None:
+            continue
+        artifact_id, display_name, artifact_type, media_type = mapping
+        items.append(ArtifactCatalogItem(
+            artifact_id=artifact_id,
+            display_name=display_name,
+            artifact_type=artifact_type,
+            media_type=media_type,
+            size_bytes=entry["size_bytes"],
+            retrieval_url=f"/internal/v1/analyses/{analysis_id}/artifacts/{artifact_id}",
+        ))
+    return ArtifactCatalogResponse(analysis_id=analysis_id, artifacts=items)
+
+
+def _validate_report_publication(output_root: Path, payload: dict) -> None:
+    """Validate the report contract and every manifest entry before job completion."""
+    _safe_report_value(payload)
+    _validated_manifest(output_root, payload)
+    ScientificReportResponse.model_validate(payload)
 
 
 @dataclass(frozen=True)
@@ -232,6 +449,7 @@ def create_app(
             acquirer=job_acquirer if job_acquirer is not None else _production_acquirer(runtime.settings.analysis_config_path),
             analysis_runner=analysis_runner or run_analysis,
             analysis_config_path=runtime.settings.analysis_config_path,
+            publication_validator=_validate_report_publication,
         )
         runtime.job_manager = manager
         application.state.job_manager = manager
@@ -333,6 +551,58 @@ def create_app(
         if record is None:
             raise HTTPException(status_code=404, detail="analysis_not_found")
         return record
+
+    def completed_job(analysis_id: str, request: Request) -> tuple[AnalysisJobRecord, AnalysisJobManager]:
+        manager: AnalysisJobManager | None = request.app.state.runtime.job_manager
+        record = manager.get(analysis_id) if manager is not None else None
+        if record is None:
+            raise HTTPException(status_code=404, detail="analysis_not_found")
+        if record.technical_status != "completed":
+            raise HTTPException(status_code=409, detail="analysis_results_not_ready")
+        return record, manager
+
+    @application.get("/internal/v1/analyses/{analysis_id}/report", response_model=ScientificReportResponse)
+    def get_analysis_report(analysis_id: str, request: Request) -> ScientificReportResponse:
+        record, manager = completed_job(analysis_id, request)
+        payload, _ = _load_completed_report(manager, record)
+        try:
+            return ScientificReportResponse.model_validate(payload)
+        except Exception:
+            raise HTTPException(status_code=500, detail="scientific_report_invalid") from None
+
+    @application.get("/internal/v1/analyses/{analysis_id}/artifacts", response_model=ArtifactCatalogResponse)
+    def get_analysis_artifacts(analysis_id: str, request: Request) -> ArtifactCatalogResponse:
+        record, manager = completed_job(analysis_id, request)
+        payload, output = _load_completed_report(manager, record)
+        if output is None:
+            return ArtifactCatalogResponse(analysis_id=record.analysis_id, artifacts=[])
+        return _catalog_items(record.analysis_id, payload, output)
+
+    @application.get("/internal/v1/analyses/{analysis_id}/artifacts/{artifact_id}")
+    def get_analysis_artifact(analysis_id: str, artifact_id: str, request: Request):
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", artifact_id):
+            raise HTTPException(status_code=404, detail="artifact_not_found")
+        artifact_spec = _ARTIFACTS.get(artifact_id)
+        if artifact_spec is None:
+            raise HTTPException(status_code=404, detail="artifact_not_found")
+        record, manager = completed_job(analysis_id, request)
+        payload, output = _load_completed_report(manager, record)
+        if output is None:
+            raise HTTPException(status_code=404, detail="artifact_not_found")
+        relative, display_name, artifact_type, media_type = artifact_spec
+        entry = next((item for item in payload["artifact_manifest"] if item["artifact_id"] == relative), None)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="artifact_not_found")
+        try:
+            path = _verified_output_file(output, relative, expected_size=entry["size_bytes"])
+        except Exception:
+            raise HTTPException(status_code=500, detail="artifact_invalid") from None
+        return FileResponse(
+            path,
+            media_type=media_type,
+            filename=Path(relative).name,
+            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+        )
 
     # No in-repository callers use the synchronous route. Retire it so callers
     # cannot bypass queue admission or execute inference outside the sole worker.

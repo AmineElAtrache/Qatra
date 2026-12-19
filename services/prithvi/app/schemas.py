@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 class AnalysisRequest(BaseModel):
     plot_id: str = Field(min_length=1,max_length=64,pattern=r"^[A-Za-z0-9_-]+$")
@@ -87,3 +87,87 @@ class AnalysisJobRecord(BaseModel):
     missing_data_reasons: list[str] = Field(default_factory=list)
     provider_search_truncated: bool = False
     acquisition_selection_truncated: bool = False
+    report_generated: bool = False
+
+
+class ArtifactManifestEntry(BaseModel):
+    artifact_id: str
+    size_bytes: int = Field(ge=1)
+
+
+class ScientificReportResponse(BaseModel):
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    analysis_id: UUID
+    pipeline_analysis_id: str | None = None
+    plot_id: str
+    model: str
+    model_version: str
+    execution_status: Literal["complete", "partial", "unavailable"]
+    status: Literal["complete", "partial", "unavailable"]
+    scientific_maturity: Literal["experimental"]
+    acquisition_dates: list[str]
+    target_date: str | None
+    historical_reference_dates: list[str]
+    acquisition_metadata: list[dict]
+    quality: list[dict]
+    spatial: dict
+    model_configuration: dict = Field(alias="model_config")
+    change_detection: dict
+    anomaly_detection: dict
+    ndvi_ndmi_comparison: dict
+    visualization: object
+    anomaly_evidence: object
+    artifact_manifest: list[ArtifactManifestEntry]
+    missing_data_reasons: list[str]
+    scientific_limitations: list[str]
+    provider_search_truncated: bool = False
+    acquisition_selection_truncated: bool = False
+
+    @field_validator("pipeline_analysis_id")
+    @classmethod
+    def valid_pipeline_identifier(cls, value):
+        if value is None:
+            return None
+        try:
+            if str(UUID(value)) != value:
+                raise ValueError
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("invalid_pipeline_analysis_id") from exc
+        return value
+
+    @model_validator(mode="after")
+    def consistent_report_status_and_dates(self):
+        if self.status != self.execution_status:
+            raise ValueError("scientific_report_status_mismatch")
+        try:
+            parsed = [date.fromisoformat(value) for value in self.acquisition_dates]
+            target = date.fromisoformat(self.target_date) if self.target_date is not None else None
+            references = [date.fromisoformat(value) for value in self.historical_reference_dates]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("invalid_scientific_report_date") from exc
+        if parsed != sorted(set(parsed)):
+            raise ValueError("invalid_scientific_report_dates")
+        if (parsed and (target is None or target != parsed[-1])) or (not parsed and target is not None):
+            raise ValueError("scientific_report_target_mismatch")
+        expected_references = [value for value in parsed if target is not None and value < target]
+        if references != expected_references:
+            raise ValueError("scientific_report_reference_mismatch")
+        return self
+
+
+class ArtifactCatalogItem(BaseModel):
+    artifact_id: str
+    display_name: str
+    artifact_type: Literal[
+        "change_map", "anomaly_map", "quality_map", "comparison_map",
+        "visualization", "anomaly_evidence",
+    ]
+    media_type: Literal["image/tiff", "image/png", "application/json"]
+    size_bytes: int = Field(ge=1)
+    retrieval_url: str
+
+
+class ArtifactCatalogResponse(BaseModel):
+    analysis_id: UUID
+    artifacts: list[ArtifactCatalogItem]

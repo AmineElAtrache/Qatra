@@ -161,11 +161,11 @@ docker build -t qatra-prithvi-api-test:latest -f Dockerfile.test .
 Pop-Location
 ```
 
-Run the offline suite in the test image; the model loader tests use injected fake extractors, so this does not load/download weights or access Earth Engine. The corrected model cache mount is `/root/.cache/huggingface`:
+Run the offline suite in the validated `qatra-prithvi-api:latest` image; tests use injected fake extractors, so this does not load/download weights or access Earth Engine. The corrected model cache mount is `/root/.cache/huggingface`:
 
 ```powershell
 $service = (Resolve-Path .\services\prithvi).Path
-docker run --rm -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" --entrypoint python qatra-prithvi-api-test:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
+docker run --rm -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" --entrypoint python qatra-prithvi-api:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
 ```
 
 For a real API smoke test, use the pre-existing model cache and `HF_HUB_OFFLINE=1` so startup fails rather than fetching weights if the cache is incomplete. Swagger and application logs can be enabled with `PRITHVI_ENABLE_DOCS=true` and `PRITHVI_LOG_LEVEL=INFO`:
@@ -239,11 +239,11 @@ Job lifecycle tests use injected fake acquisition and pipeline functions and do 
 python -m pytest -q -p no:cacheprovider --basetemp="$env:TEMP\prithvi-pytest" tests
 ```
 
-For the existing Docker test image, from the repository root:
+For the validated `qatra-prithvi-api:latest` image, from the repository root:
 
 ```powershell
 $service = (Resolve-Path .\services\prithvi).Path
-docker run --rm -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" --entrypoint python qatra-prithvi-api-test:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
+docker run --rm -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" --entrypoint python qatra-prithvi-api:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
 ```
 
 ### Phase 1C.2 reliability guarantees
@@ -253,3 +253,60 @@ Job-state changes are serialized per analysis ID. A candidate state is atomicall
 Shutdown persists interruption before allowing late acquisition or inference results to be considered. After a thread returns, output from an interrupted job is removed from its UUID-scoped output directory. Python threads cannot be forcibly cancelled: a blocked provider or inference call can continue consuming resources after the graceful wait expires, although its result is not published as successful. A process crash during an atomic write may leave the last durable nonterminal state; startup recovery marks queued/running records interrupted and never reruns them.
 
 The production job adapter loads the configured analysis JSON and passes that configuration, with validated request-level parcel/context coverage and acquisition-count overrides, to `prepare_hls_dataset()`. `run_analysis()` receives the same configured analysis file. The legacy `acquire()` entry point remains available to existing callers. Provider-search or acquisition-selection truncation is copied into job status and, if the analysis runner reports complete, the generated report is updated to `partial` with the corresponding reasons before the job is marked completed.
+
+## Phase 1C.3 report and artifact retrieval
+
+Result retrieval is available only after a job's technical status is `completed`. The canonical API identifier is the server-generated job UUID. The scientific pipeline still generates its own identifier for standalone callers; job execution preserves it as `pipeline_analysis_id` and writes the job UUID as report `analysis_id`. The job UUID, report UUID and artifact URLs therefore refer to one job while retaining pipeline provenance.
+
+### Endpoints
+
+- `GET /internal/v1/analyses/{analysis_id}/report` returns a typed scientific report, including acquisition dates and quality, spatial/model metadata, scientific component results, missing-data reasons, limitations, truncation flags and an allowlisted artifact manifest.
+- `GET /internal/v1/analyses/{analysis_id}/artifacts` returns the published artifact catalog.
+- `GET /internal/v1/analyses/{analysis_id}/artifacts/{artifact_id}` streams one allowlisted file. The response includes a safe attachment filename, media type and `X-Content-Type-Options: nosniff`.
+
+Example catalog:
+
+```json
+{
+  "analysis_id": "59ad5e2f-313d-46a8-a686-785521ff6ac0",
+  "artifacts": [
+    {
+      "artifact_id": "change_map",
+      "display_name": "Prithvi change map",
+      "artifact_type": "change_map",
+      "media_type": "image/tiff",
+      "size_bytes": 16384,
+      "retrieval_url": "/internal/v1/analyses/59ad5e2f-313d-46a8-a686-785521ff6ac0/artifacts/change_map"
+    }
+  ]
+}
+```
+
+HTTP semantics: `404` for unknown/malformed job IDs or unknown/unlisted artifact IDs; `409` while queued/running and for failed/interrupted jobs; `500` for missing expected reports, corrupt reports, report/job identity or status mismatch, and invalid/missing manifest files. A technically completed job with scientific status `unavailable` and an explicit `no_scenes_found` or `no_eligible_scenes` reason gets a typed unavailable report with null dates, empty measurements/collections, preserved reasons and limitations. No inference or measurements are invented. An unavailable result catalog is empty.
+
+### Publication and allowlist
+
+The pipeline's `artifact_manifest` is the source of truth. Retrieval verifies each manifest entry, byte size, path confinement, regular-file status, and the readability of supported GeoTIFF/PNG/JSON artifacts. Files merely present in the output directory are never published. Stable IDs are mapped to fixed relative paths; clients cannot provide file paths. Symlinks, traversal, absolute paths, cross-job references, empty files and corrupt supported formats are rejected. The job output allowlist is:
+
+- GeoTIFF: `change/prithvi_change_map.tif`, `change/patch_valid_coverage.tif`, `anomaly/anomaly_zscore.tif`, `anomaly/anomaly_mask.tif`, `anomaly/anomaly_quality_class.tif`, `anomaly/patch_valid_coverage.tif`, `anomaly/neighborhood_quality.tif`, `comparison/ndvi_anomaly_zscore.tif`, `comparison/ndmi_anomaly_zscore.tif`, `comparison/anomaly_comparison.tif`.
+- PNG: `advanced_satellite_analysis.png`.
+- JSON evidence: `explanation/anomaly_explanation.json`.
+
+Embeddings, downloaded HLS inputs, configuration, model files, internal reports and unlisted files are not artifact downloads. The report endpoint filters its returned manifest to the same allowlist. A complete or partial technical job requires a valid persisted `report.json`; a missing expected report fails the job safely. A report-less unavailable completion is allowed only for explicit acquisition outcomes `no_scenes_found` or `no_eligible_scenes`. A report is finalized with canonical identity and acquisition truncation metadata before the job's durable completed transition. If acquisition truncation makes an otherwise complete report partial, both report status fields and the persisted job scientific status are set to `partial`.
+
+A missing report is synthesized only for completed unavailable jobs whose persisted missing-data reasons explicitly identify no scenes or no eligible scenes. Other missing or malformed reports return `500`. Failed, interrupted, queued and running jobs cannot publish even if files remain on disk. Restart recovery retains completed job state and outputs; queued/running jobs become interrupted and remain inaccessible.
+
+### Security boundary and limitations
+
+This service remains an internal microservice and must not be exposed publicly. UUIDs are identifiers, not authentication or authorization. The service does not establish plot ownership. The Qatra backend must enforce user authorization and plot ownership when it is integrated in Phase 2. The current local queue and job index assume one service process and a trusted data volume. Manifest/path checks protect against client-controlled traversal and symlinks; they do not defend against a hostile local actor concurrently rewriting the trusted volume between validation and file streaming.
+
+Some HTTP clients canonicalize literal dot segments before sending a request. For example, a URL ending in `/artifacts/..` is normalized to the job-status URL and can legitimately return the JSON job record with HTTP 200; it does not reach artifact retrieval. Encoded and double-encoded traversal inputs are tested against the ASGI path/raw-path values and must never return an artifact.
+
+Report/artifact access is read-only and does not rerun inference. Large files are streamed. Physical cancellation of a blocked Earth Engine/PyTorch worker thread is not guaranteed; interrupted jobs remain unpublished and late output is removed when the thread returns.
+
+Offline validation for Phase 1C.3 (from the repository root, using the existing test image; no image build is required):
+
+```powershell
+$service = (Resolve-Path .\services\prithvi).Path
+docker run --rm --network none -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" --entrypoint python qatra-prithvi-api:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
+```

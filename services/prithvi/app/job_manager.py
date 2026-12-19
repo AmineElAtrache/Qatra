@@ -49,6 +49,7 @@ class AnalysisJobManager:
         acquirer: Callable[..., Any],
         analysis_runner: Callable[..., dict],
         analysis_config_path: Path,
+        publication_validator: Callable[[Path, dict], None] | None = None,
     ):
         if isinstance(max_pending, bool) or not isinstance(max_pending, int) or max_pending < 1:
             raise ValueError("invalid_job_queue_capacity")
@@ -59,6 +60,7 @@ class AnalysisJobManager:
         self.acquirer = acquirer
         self.analysis_runner = analysis_runner
         self.analysis_config_path = Path(analysis_config_path)
+        self.publication_validator = publication_validator
         self.model: Any | None = None
         self._queue: asyncio.Queue[_QueuedJob | None] = asyncio.Queue(maxsize=max_pending)
         self._jobs: dict[str, AnalysisJobRecord] = {}
@@ -151,6 +153,23 @@ class AnalysisJobManager:
                 await self._persist(record)
             except Exception as exc:
                 raise JobPersistenceError() from exc
+            # Persistence yields to the event loop. The worker may have failed
+            # during that await; do not accept or enqueue work without a live
+            # consumer.
+            if not self.accepting:
+                finished = _utc_now()
+                interrupted = record.model_copy(update={
+                    "technical_status": "interrupted", "current_stage": "interrupted",
+                    "finished_at": finished, "safe_error_code": "worker_unavailable",
+                    "execution_duration_seconds": 0.0,
+                })
+                try:
+                    await self._persist(interrupted)
+                except JobPersistenceError:
+                    pass
+                self._jobs[str(job_id)] = interrupted
+                self._log("job_interrupted", interrupted, error_code="worker_unavailable", reason="admission_race")
+                raise JobManagerStopping()
             self._jobs[str(job_id)] = record
             try:
                 self._queue.put_nowait(queued)
@@ -332,8 +351,12 @@ class AnalysisJobManager:
                 await self._finish_failed(record, "target_acquisition_failed", report_status="unavailable")
                 return
             if target_date is None and not metadata.get("scenes"):
-                # Empty discovery is a valid technical outcome with no scientific result.
-                await self._finish_completed(record, report_status="unavailable")
+                # Only explicit, supported no-imagery outcomes may complete
+                # without a scientific report. Other missing reports are failures.
+                if set(missing).intersection({"no_scenes_found", "no_eligible_scenes"}):
+                    await self._finish_completed(record, report_status="unavailable")
+                else:
+                    await self._finish_failed(record, "scientific_report_missing", report_status="unavailable")
                 return
             if not await self._transition(record, {"current_stage": "analyzing"}):
                 await self._discard_interrupted_outputs(input_dir, output_dir)
@@ -354,16 +377,18 @@ class AnalysisJobManager:
             if report_status == "failed" or report_status not in {"complete", "partial", "unavailable"}:
                 await self._finish_failed(record, "analysis_execution_failed")
                 return
-            if acquisition_is_partial and report_status == "complete":
-                report_status = "partial"
-            if acquisition_is_partial and isinstance(report, dict):
-                await self._annotate_partial_report(
-                    report, output_dir,
-                    provider_truncated=provider_truncated,
-                    selection_truncated=selection_truncated,
-                    reasons=missing,
-                )
-            await self._finish_completed(record, report_status=report_status)
+            report_generated = await self._finalize_scientific_report(
+                report, output_dir, job_id=job_id, plot_id=record.plot_id,
+                expected_target_date=target_date,
+                provider_truncated=provider_truncated,
+                selection_truncated=selection_truncated,
+                acquisition_is_partial=acquisition_is_partial,
+                acquisition_reasons=missing,
+            )
+            report_status = report.get("execution_status", report.get("status"))
+            published = await self._finish_completed(record, report_status=report_status, report_generated=report_generated)
+            if not published and self._is_terminal(job_id):
+                await self._discard_interrupted_outputs(input_dir, output_dir)
         except JobPersistenceError:
             raise
         except Exception:
@@ -374,16 +399,49 @@ class AnalysisJobManager:
             code = "acquisition_failed" if current.current_stage == "acquiring" else "analysis_failed"
             await self._finish_failed(record, code)
 
-    async def _finish_completed(self, record: AnalysisJobRecord, *, report_status: str) -> None:
+    async def _finish_completed(self, record: AnalysisJobRecord, *, report_status: str, report_generated: bool = False) -> bool:
+        if report_status not in {"complete", "partial", "unavailable"}:
+            raise ValueError("invalid_scientific_report_status")
+        if report_generated:
+            output_dir = self._job_directory(record.analysis_id) / "output"
+            report_path = output_dir / "report.json"
+            try:
+                if report_path.is_symlink() or not report_path.is_file() or report_path.stat().st_size <= 0:
+                    raise ValueError("scientific_report_missing")
+                payload = json.loads(
+                    await asyncio.to_thread(report_path.read_text, encoding="utf-8"),
+                    parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite_json_value")),
+                )
+                if (
+                    not isinstance(payload, dict)
+                    or payload.get("analysis_id") != str(record.analysis_id)
+                    or payload.get("plot_id") != record.plot_id
+                    or payload.get("status") != report_status
+                    or payload.get("execution_status") != report_status
+                ):
+                    raise ValueError("scientific_report_invalid")
+                if self.publication_validator is not None:
+                    await asyncio.to_thread(self.publication_validator, output_dir, payload)
+            except Exception as exc:
+                raise ValueError("scientific_report_invalid") from exc
+        else:
+            supported_unavailable = (
+                report_status == "unavailable"
+                and bool(set(record.missing_data_reasons).intersection({"no_scenes_found", "no_eligible_scenes"}))
+            )
+            if not supported_unavailable:
+                raise ValueError("scientific_report_missing")
         finished = _utc_now()
         if not await self._transition(record, {
             "technical_status": "completed", "current_stage": "completed", "finished_at": finished,
             "execution_duration_seconds": _duration(record.started_at, finished),
             "scientific_report_status": report_status,
+            "report_generated": report_generated,
         }):
-            return
+            return False
         current = self._jobs[str(record.analysis_id)]
         self._log("job_completed", current, report_status=report_status, duration_seconds=current.execution_duration_seconds)
+        return True
 
     async def _finish_failed(self, record: AnalysisJobRecord, code: str, *, report_status: str | None = None) -> None:
         finished = _utc_now()
@@ -458,19 +516,75 @@ class AnalysisJobManager:
         logger.error("job_storage_unavailable", extra={"reason": "state_persistence_failed"})
         raise JobPersistenceError() from last_error
 
-    async def _annotate_partial_report(
-        self, report: dict, output_dir: Path, *, provider_truncated: bool,
-        selection_truncated: bool, reasons: list[str],
-    ) -> None:
+    async def _finalize_scientific_report(
+        self, report: dict, output_dir: Path, *, job_id: str, plot_id: str,
+        expected_target_date: str | None,
+        provider_truncated: bool, selection_truncated: bool,
+        acquisition_is_partial: bool, acquisition_reasons: list[str],
+    ) -> bool:
+        if not isinstance(report, dict):
+            raise ValueError("invalid_scientific_report")
+        if report.get("status") != report.get("execution_status"):
+            raise ValueError("scientific_report_status_mismatch")
+        returned_report = report
+        report_path = output_dir / "report.json"
+        generated = report_path.is_file()
+        if not generated:
+            report_status = report.get("execution_status", report.get("status"))
+            supported_unavailable = (
+                report_status == "unavailable"
+                and bool(set(acquisition_reasons).intersection({"no_scenes_found", "no_eligible_scenes"}))
+            )
+            if not supported_unavailable:
+                raise ValueError("scientific_report_missing")
+        persisted = None
+        if generated:
+            def load_report():
+                return json.loads(report_path.read_text(encoding="utf-8"), parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite_json_value")))
+            persisted = await asyncio.to_thread(load_report)
+            if not isinstance(persisted, dict):
+                raise ValueError("invalid_scientific_report")
+            if persisted.get("status") != report.get("status") or persisted.get("execution_status") != report.get("execution_status"):
+                raise ValueError("scientific_report_status_mismatch")
+            if persisted.get("status") != persisted.get("execution_status"):
+                raise ValueError("scientific_report_status_mismatch")
+            try:
+                returned_id = str(uuid.UUID(report.get("analysis_id")))
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError("scientific_report_identity_mismatch") from exc
+            if returned_id != report.get("analysis_id"):
+                raise ValueError("scientific_report_identity_mismatch")
+            if persisted.get("analysis_id") != report.get("analysis_id"):
+                raise ValueError("scientific_report_identity_mismatch")
+            if persisted.get("plot_id") != plot_id or report.get("plot_id") != plot_id:
+                raise ValueError("scientific_report_plot_mismatch")
+            if report.get("target_date") != expected_target_date or persisted.get("target_date") != expected_target_date:
+                raise ValueError("scientific_report_target_mismatch")
+            report = persisted
+        pipeline_id = report.get("analysis_id")
+        if pipeline_id is not None and pipeline_id != job_id:
+            report["pipeline_analysis_id"] = pipeline_id
+        report["analysis_id"] = job_id
+        report["plot_id"] = plot_id
         report["provider_search_truncated"] = provider_truncated
         report["acquisition_selection_truncated"] = selection_truncated
-        report["missing_data_reasons"] = list(dict.fromkeys(list(report.get("missing_data_reasons", [])) + reasons))
-        if report.get("execution_status") == "complete" or report.get("status") == "complete":
+        report["missing_data_reasons"] = list(dict.fromkeys(
+            list(report.get("missing_data_reasons", [])) + acquisition_reasons
+        ))
+        if acquisition_is_partial and (report.get("execution_status") == "complete" or report.get("status") == "complete"):
             report["execution_status"] = "partial"
             report["status"] = "partial"
-        report_path = output_dir / "report.json"
-        if report_path.is_file():
+        # Update the returned report for status aggregation and persist canonical
+        # identity/provenance before terminal job publication.
+        if report is not returned_report:
+            returned_report.clear()
+            returned_report.update(report)
+            report = returned_report
+        if generated:
+            if self.publication_validator is not None:
+                await asyncio.to_thread(self.publication_validator, output_dir, report)
             await asyncio.to_thread(_atomic_write_json, report_path, report)
+        return generated
 
     async def _discard_interrupted_outputs(self, input_dir: Path, output_dir: Path) -> None:
         job_root = input_dir.parent.resolve()
