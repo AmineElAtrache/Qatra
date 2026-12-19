@@ -108,7 +108,12 @@ export function fmtDate(iso?: string | null): string {
 
 export function daysSince(iso?: string | null): number | null {
   if (!iso) return null;
-  const d = new Date(iso.length === 10 ? iso + "T12:00:00" : iso);
+  const d = new Date(iso.length === 10 ? iso + "T00:00:00" : iso);
   if (Number.isNaN(d.getTime())) return null;
-  return Math.floor((Date.now() - d.getTime()) / 86_400_000);
+  // Compare local calendar dates: elapsed hours can be negative on the day
+  // of an afternoon acquisition and can cross DST boundaries.
+  const observedDay = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const today = new Date();
+  const todayDay = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  return Math.floor((todayDay - observedDay) / 86_400_000);
 }

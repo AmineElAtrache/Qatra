@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import urllib.request
@@ -335,14 +336,50 @@ async def fetch_indices(
             optical = missing_optical("satellite_api_unavailable")
     else:
         try:
-            optical = await asyncio.to_thread(
-                _observe_earth_engine,
-                geometry,
-                start,
-                end,
-                generate_overlay,
-                plot_id or _plot_identifier(geojson),
+            # Use the same parcel-level SCL, band-mask, coverage and index
+            # reductions as Satellite Workspace. Scene cloud metadata is not
+            # a measure of quality over this parcel.
+            acquisitions = await asyncio.to_thread(
+                _observe_earth_engine_series, geometry, start, end, None, ()
             )
+            eligible = [item for item in acquisitions.acquisitions if _acquisition_is_eligible(item, end)]
+            if eligible:
+                selected = max(eligible, key=lambda item: (item.observed_at or "", item.scene_id or ""))
+                optical = await asyncio.to_thread(
+                    _observe_earth_engine, geometry, start, end, generate_overlay,
+                    plot_id or _plot_identifier(geojson), selected.scene_id,
+                )
+                optical.quality_details = {
+                    **selected.quality_details,
+                    **optical.quality_details,
+                    "scene_id": selected.scene_id,
+                    "selection_policy": "most_recent_eligible_parcel_observation",
+                }
+            else:
+                rejected = max(
+                    acquisitions.acquisitions,
+                    key=lambda item: (item.observed_at or "", item.scene_id or ""),
+                    default=None,
+                )
+                details = {
+                    "acquisition_count": len(acquisitions.acquisitions),
+                    "selection_policy": "most_recent_eligible_parcel_observation",
+                    "scene_id": rejected.scene_id if rejected else None,
+                    **(rejected.quality_details if rejected else {}),
+                }
+                # Retain useful null-valued parcel diagnostics when no scene
+                # passes the optical gate. No overlay is generated for it.
+                optical = SatelliteObservation(
+                    None, None, rejected.observed_at if rejected else None,
+                    rejected.valid_pixel_pct if rejected else None,
+                    "sentinel-2" if rejected else None,
+                    rejected.quality if rejected else "missing",
+                    reason=("optical_low_valid_pixels" if rejected and rejected.valid_pixel_pct is not None
+                            and rejected.valid_pixel_pct < MIN_VALID_PIXEL_PCT
+                            else "no_eligible_optical_observation"),
+                    bounds=tuple(float(value) for value in geometry.bounds),
+                    quality_details=details,
+                )
         except SatelliteServiceError as exc:
             logger.warning("Earth Engine unavailable: %s", exc)
             optical = missing_optical(str(exc))
@@ -903,6 +940,18 @@ def _observation_freshness(observed_at: str, reference_date: date) -> str:
     return "fresh" if age_days <= MAX_OBSERVATION_AGE_DAYS else "stale"
 
 
+def _acquisition_is_eligible(acquisition: SatelliteAcquisition, reference_date: date) -> bool:
+    """Apply the recommendation optical gate to a time-series summary."""
+    if acquisition.satellite_source != "sentinel-2" or not acquisition.observed_at:
+        return False
+    if _observation_freshness(acquisition.observed_at, reference_date) != "fresh":
+        return False
+    values = (acquisition.ndvi, acquisition.ndmi, acquisition.valid_pixel_pct)
+    if any(value is None or not math.isfinite(value) for value in values):
+        return False
+    return acquisition.valid_pixel_pct >= MIN_VALID_PIXEL_PCT
+
+
 def _validate_optical_freshness(
     observation: SatelliteObservation,
     *,
@@ -981,6 +1030,7 @@ def _observe_earth_engine(
     end: date,
     generate_overlay: bool,
     plot_id: str | None = None,
+    scene_id: str | None = None,
 ) -> SatelliteObservation:
     try:
         import ee  # type: ignore
@@ -996,8 +1046,10 @@ def _observe_earth_engine(
         collection = (
             ee.ImageCollection(OPTICAL_COLLECTION).filterBounds(region)
             .filterDate(start.isoformat(), (end + timedelta(days=1)).isoformat())
-            .sort("CLOUDY_PIXEL_PERCENTAGE")
+            .sort("system:time_start", False)
         )
+        if scene_id:
+            collection = collection.filter(ee.Filter.eq("system:index", scene_id))
         if not collection.size().getInfo():
             return missing_optical("no_sentinel2_scene")
 

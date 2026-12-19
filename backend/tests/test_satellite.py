@@ -262,13 +262,12 @@ def test_no_sentinel1_scene_keeps_null_optical_values():
     assert result.reason == "no_sentinel1_scene"
 
 
-def test_low_valid_pixel_result_preserves_masked_optical_overlays(monkeypatch):
-    bounds = tuple(sat.validate_polygon(PLOT).bounds)
-    optical = sat.SatelliteObservation(
-        None, None, FRESH_OBSERVED, 0.0, "sentinel-2", "low_valid_pixels",
-        vigor_map_path="ndvi-invalid.png", ndmi_map_path="ndmi-invalid.png", bounds=bounds,
-    )
-    monkeypatch.setattr(sat, "_observe_earth_engine", lambda *args: optical)
+def test_rejected_low_valid_scene_does_not_generate_overlays(monkeypatch):
+    def fake_series(*args):
+        return sat.AcquisitionBatch([
+            sat.SatelliteAcquisition("scene-low", FRESH_OBSERVED, 0.2, 0.1, 0.0, "low_valid_pixels")
+        ], 1, False, "all", None)
+    monkeypatch.setattr(sat, "_observe_earth_engine_series", fake_series)
     monkeypatch.setattr(sat, "_observe_sentinel1", lambda *args: None)
     result = run(
         sat.fetch_indices(
@@ -277,8 +276,8 @@ def test_low_valid_pixel_result_preserves_masked_optical_overlays(monkeypatch):
     )
     assert result.ndvi is None and result.ndwi is None
     assert result.valid_pixel_pct == 0.0
-    assert result.vigor_map_path == "ndvi-invalid.png"
-    assert result.ndmi_map_path == "ndmi-invalid.png"
+    assert result.vigor_map_path is None
+    assert result.ndmi_map_path is None
 
 
 def test_sentinel1_is_used_only_when_a_scene_exists(monkeypatch):
@@ -372,12 +371,41 @@ def test_earth_engine_failure_is_controlled(monkeypatch):
     def fail(*args):
         raise sat.EarthEngineUnavailable("auth_failed")
 
-    monkeypatch.setattr(sat, "_observe_earth_engine", fail)
+    monkeypatch.setattr(sat, "_observe_earth_engine_series", fail)
     monkeypatch.setattr(sat, "_observe_sentinel1", lambda *args: None)
     result = run(sat.fetch_indices(geojson=PLOT))
     assert result.ndvi is None
     assert result.ndwi is None
     assert result.reason == "auth_failed"
+
+
+def test_recommendation_selects_newest_eligible_parcel_scene(monkeypatch):
+    acquisitions = [
+        sat.SatelliteAcquisition("cloudy-latest", FRESH_OBSERVED, 0.8, 0.3, 42, "low_valid_pixels"),
+        sat.SatelliteAcquisition("older-good", (FRESH_DATE - timedelta(days=2)).isoformat(), 0.6, 0.2, 88, "good"),
+        sat.SatelliteAcquisition("stale", (FRESH_DATE - timedelta(days=11)).isoformat(), 0.7, 0.2, 99, "good"),
+    ]
+    requested = []
+    monkeypatch.setattr(sat, "_observe_earth_engine_series", lambda *args: sat.AcquisitionBatch(acquisitions, 3, False, "all", None))
+    def observe(*args):
+        requested.append(args[-1])
+        return sat.SatelliteObservation(0.6, 0.2, acquisitions[1].observed_at, 88, "sentinel-2", "good")
+    monkeypatch.setattr(sat, "_observe_earth_engine", observe)
+    monkeypatch.setattr(sat, "_observe_sentinel1", lambda *args: pytest.fail("radar must not replace eligible older optical"))
+    result = run(sat.fetch_indices(geojson=PLOT, analysis_date=FRESH_DATE))
+    assert requested == ["older-good"]
+    assert result.ndvi == 0.6
+    assert result.quality_details["scene_id"] == "older-good"
+
+
+@pytest.mark.parametrize("acquisition", [
+    sat.SatelliteAcquisition("future", (FRESH_DATE + timedelta(days=1)).isoformat(), .5, .2, 90, "good"),
+    sat.SatelliteAcquisition("missing-ndmi", FRESH_OBSERVED, .5, None, 90, "good"),
+    sat.SatelliteAcquisition("partial", FRESH_OBSERVED, .5, .2, 69.99, "low_valid_pixels"),
+    sat.SatelliteAcquisition("missing-bands", FRESH_OBSERVED, None, None, None, "missing_bands"),
+])
+def test_recommendation_rejects_ineligible_time_series_observations(acquisition):
+    assert not sat._acquisition_is_eligible(acquisition, FRESH_DATE)
 
 
 def test_observation_window_is_forwarded():
