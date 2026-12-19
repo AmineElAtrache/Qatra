@@ -56,6 +56,13 @@ def _run_analysis(data_dir, output_dir, config_path, *, earlier_date=None, later
     threshold=effective_threshold
     pre=HLSPreprocessor(str(Path(config_path).with_name("prithvi_config.json")),min_valid_pct)
     meta=json.loads((data/"metadata.json").read_text(encoding="utf-8")); dates=sorted(s["date"] for s in meta.get("scenes",[]))
+    # Dynamic acquisition metadata may contain valid historical downloads after
+    # the requested target failed. Never silently analyze the earlier last date.
+    requested_target=meta.get("requested_target_date",meta.get("target_date"))
+    if "analysis_authorized" in meta and not meta["analysis_authorized"]:
+        raise ValueError("requested_target_acquisition_unavailable")
+    if requested_target is not None and (not meta.get("target_downloaded",True) or not dates or dates[-1]!=requested_target):
+        raise ValueError("requested_target_acquisition_unavailable")
     change={"status":"unavailable","reason":"insufficient_acquisitions"}; anomaly={"status":"unavailable","reason":"insufficient_historical_references"}; comparison={"status":"unavailable","reason":"prithvi_anomaly_artifacts_unavailable"}; visual={"status":"unavailable","reason":"analysis_incomplete"}; evidence=[]; generated=[]
     # Validate explicit selections even when there is too little data for a comparison.
     for selected in (earlier_date,later_date):

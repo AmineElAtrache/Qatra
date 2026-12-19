@@ -36,3 +36,10 @@ def test_unexpected_failure_has_failed_status(tmp_path,monkeypatch):
 def test_failed_visualization_and_explanation_are_not_reported_complete(tmp_path,monkeypatch):
     monkeypatch.setattr(p,"_run_analysis",lambda *a,**k: {"status":"partial"})
     assert p.run_analysis("x","y","z")["status"]=="partial"
+
+def test_failed_requested_target_is_never_silently_substituted(tmp_path,monkeypatch):
+    data,cfg=setup_data(tmp_path,["2026-01-01","2026-01-02"])
+    metadata={"plot_id":"T","requested_target_date":"2026-01-03","target_date":"2026-01-03","target_downloaded":False,"analysis_authorized":False,"scenes":[{"date":"2026-01-01","filename":"a.tif"},{"date":"2026-01-02","filename":"b.tif"}]}
+    (data/"metadata.json").write_text(json.dumps(metadata))
+    with pytest.raises(ValueError,match="requested_target_acquisition_unavailable"):
+        p.run_analysis(data,tmp_path/"out-target-failed",cfg)

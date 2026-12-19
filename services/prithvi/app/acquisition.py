@@ -7,12 +7,24 @@ import requests
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import re
+import os
+import tempfile
+import time
+from requests.adapters import HTTPAdapter
+import numpy as np
+import rasterio
+from rasterio.transform import Affine
+from rasterio.features import geometry_mask
 import shapely
 from shapely.geometry import shape, box, mapping
+from pyproj import CRS as PyCRS
 from pyproj import Transformer
 
 BANDS = ["B2", "B3", "B4", "B8A", "B11", "B12"]
 SOURCE = "NASA/HLS/HLSS30/v002"
+DATASET_BANDS = BANDS + ["valid"]
+NODATA = -9999.0
 
 class SpatialInputError(ValueError):
     """Invalid or unsupported geometry, dates, identifier, or context extent."""
@@ -189,12 +201,19 @@ def discover_hls(plot_id, geojson, start_date, end_date, config, ee_client=None)
     elif len(selected)<2: status="unavailable"; missing=["insufficient_acquisitions"]
     elif len(references)<min_refs: status="partial"; missing=["insufficient_historical_references"]
     else: status="complete"; missing=[]
-    return {"plot_id":plot_id,"requested_date_range":{"start":start.isoformat(),"end":end.isoformat(),"end_inclusive":True},"spatial_grid":grid.to_dict(),"collection":SOURCE,"spectral_bands":BANDS,"quality_band":"Fmask","quality_mask":"Fmask.bitwiseAnd(31).eq(0) AND all six spectral band masks.","fmask_bits":{"0":"reserved","1":"cloud","2":"adjacent to cloud/shadow","3":"cloud shadow","4":"snow/ice","5":"water","6-7":"aerosol level"},"aerosol_handling":"Aerosol bits 6-7 are not explicitly filtered by the current bitwiseAnd(31) mask.","available_scene_count":available,"evaluated_scene_count":len(records),"eligible_scene_count":eligible_scene_count,"selected_scene_count":len(selected),"search_limit":search_limit,"provider_search_truncated":provider_truncated,"acquisition_selection_truncated":eligible_dates>max_count,"discovery_exhaustive":not provider_truncated,"selection_policy":"recent_first_one_per_UTC_date; maximize context coverage, then parcel coverage, then lexicographically greatest scene_id","rejected_scenes":rejected,"selected_scenes":selected,"target_date":target["date"] if target else None,"historical_reference_dates":[x["date"] for x in references],"execution_status":status,"missing_data_reasons":missing}
+    selection_truncated=eligible_dates>max_count
+    if provider_truncated:
+        if status!="unavailable": status="partial"
+        missing.append("provider_search_truncated")
+    if selection_truncated:
+        if status!="unavailable": status="partial"
+        missing.append("acquisition_selection_truncated")
+    return {"plot_id":plot_id,"geometry":geojson,"requested_date_range":{"start":start.isoformat(),"end":end.isoformat(),"end_inclusive":True},"spatial_grid":grid.to_dict(),"collection":SOURCE,"spectral_bands":BANDS,"quality_band":"Fmask","quality_mask":"Fmask.bitwiseAnd(31).eq(0) AND all six spectral band masks.","fmask_bits":{"0":"reserved","1":"cloud","2":"adjacent to cloud/shadow","3":"cloud shadow","4":"snow/ice","5":"water","6-7":"aerosol level"},"aerosol_handling":"Aerosol bits 6-7 are not explicitly filtered by the current bitwiseAnd(31) mask.","minimum_parcel_valid_pixel_pct":parcel_min,"minimum_context_valid_pixel_pct":context_min,"minimum_historical_references":min_refs,"available_scene_count":available,"evaluated_scene_count":len(records),"eligible_scene_count":eligible_scene_count,"selected_scene_count":len(selected),"search_limit":search_limit,"provider_search_truncated":provider_truncated,"acquisition_selection_truncated":selection_truncated,"discovery_exhaustive":not provider_truncated,"selection_policy":"recent_first_one_per_UTC_date; maximize context coverage, then parcel coverage, then lexicographically greatest scene_id","rejected_scenes":rejected,"selected_scenes":selected,"target_date":target["date"] if target else None,"historical_reference_dates":[x["date"] for x in references],"execution_status":status,"missing_data_reasons":missing}
 
 def end_exclusive(day): return (day+timedelta(days=1)).isoformat()
 
 def _discovery_empty(plot_id,start,end,grid,status,reason):
-    return {"plot_id":plot_id,"requested_date_range":{"start":start.isoformat(),"end":end.isoformat(),"end_inclusive":True},"spatial_grid":grid.to_dict(),"collection":SOURCE,"spectral_bands":BANDS,"quality_band":"Fmask","available_scene_count":0,"evaluated_scene_count":0,"eligible_scene_count":0,"selected_scene_count":0,"search_truncated":False,"rejected_scenes":[],"selected_scenes":[],"target_date":None,"historical_reference_dates":[],"execution_status":status,"missing_data_reasons":[reason]}
+    return {"plot_id":plot_id,"geometry":None,"requested_date_range":{"start":start.isoformat(),"end":end.isoformat(),"end_inclusive":True},"spatial_grid":grid.to_dict(),"collection":SOURCE,"spectral_bands":BANDS,"quality_band":"Fmask","available_scene_count":0,"evaluated_scene_count":0,"eligible_scene_count":0,"selected_scene_count":0,"provider_search_truncated":False,"acquisition_selection_truncated":False,"rejected_scenes":[],"selected_scenes":[],"target_date":None,"historical_reference_dates":[],"minimum_historical_references":8,"execution_status":status,"missing_data_reasons":[reason]}
 
 def _discover_ee(ee,grid,geojson,start,end,limit):
     parcel_geometry=ee.Geometry(validate_geometry(geojson).__geo_interface__)
@@ -207,7 +226,7 @@ def _discover_ee(ee,grid,geojson,start,end,limit):
         base={"scene_id":image.get("system:index"),"timestamp":image.get("system:time_start"),"date":image.date().format("YYYY-MM-dd"),"bands":names,"missing":missing}
         def summarize(_):
             # Fmask bits 0-4 invalidate; water bit 5 alone remains usable.
-            mask=image.select("Fmask").bitwiseAnd(31).eq(0).And(image.select(BANDS).mask().reduce(ee.Reducer.min())).unmask(0,False).rename("valid")
+            mask=build_valid_mask(image,ee)
             reducer=ee.Reducer.mean().unweighted()
             parcel=mask.reduceRegion(reducer,parcel_geometry,crs=grid.crs,crsTransform=list(grid.ee_crs_transform),maxPixels=1000000).get("valid")
             context_pct=mask.reduceRegion(reducer,context,crs=grid.crs,crsTransform=list(grid.ee_crs_transform),maxPixels=1000000).get("valid")
@@ -219,59 +238,236 @@ def _discover_ee(ee,grid,geojson,start,end,limit):
         p=f.get("properties",{}); ts=p.get("timestamp"); rows.append({"scene_id":p.get("scene_id"),"date":p.get("date"),"timestamp_utc":datetime.fromtimestamp(ts/1000,timezone.utc).isoformat() if ts is not None else None,"bands":p.get("bands",[]),"parcel_valid_pixel_pct":None if p.get("parcel") is None else float(p["parcel"])*100,"context_valid_pixel_pct":None if p.get("context") is None else float(p["context"])*100,"properties":{"missing_bands":p.get("missing",[])}})
     return rows,available,available>len(rows)
 
+def build_valid_mask(image, ee):
+    """Prototype HLS validity convention; categorical Fmask stays nearest-neighbor."""
+    return image.select("Fmask").bitwiseAnd(31).eq(0).And(
+        image.select(BANDS).mask().reduce(ee.Reducer.min())
+    ).unmask(0,False).rename("valid")
+
+def _scene_filename(day):
+    # Dates are validated ISO calendar dates; no provider-controlled identifier enters a path.
+    parsed=date.fromisoformat(day)
+    return f"hls_{parsed.isoformat()}.tif"
+
+def _http_session():
+    session=requests.Session()
+    # Retry policy is centralized in _download_bytes so total attempts are bounded.
+    session.mount("https://",HTTPAdapter(max_retries=0)); session.mount("http://",HTTPAdapter(max_retries=0))
+    return session
+
+def _download_bytes(http,url,*,timeout=(10,120),max_bytes=64*1024*1024):
+    if not isinstance(max_bytes,int) or max_bytes<=0: raise ValueError("invalid_max_response_size")
+    last_error=None
+    for attempt in range(4):
+        response=None
+        try:
+            response=http.get(url,timeout=timeout,stream=True)
+            code=int(response.status_code)
+            if code>=500 or code==429:
+                if attempt<3: time.sleep(.1*(2**attempt)); continue
+                raise RuntimeError(f"http_status_{code}")
+            if code>=400: raise RuntimeError(f"http_status_{code}")
+            length=response.headers.get("Content-Length")
+            if length:
+                try: length=int(length)
+                except (TypeError,ValueError): raise RuntimeError("invalid_content_length")
+                if length<0: raise RuntimeError("invalid_content_length")
+                if length>max_bytes: raise RuntimeError("download_too_large")
+            chunks=[]; total=0
+            iterator=response.iter_content(chunk_size=1024*1024) if hasattr(response,"iter_content") else [response.content]
+            for chunk in iterator:
+                if not chunk: continue
+                total+=len(chunk)
+                if total>max_bytes: raise RuntimeError("download_too_large")
+                chunks.append(chunk)
+            return b"".join(chunks)
+        except RuntimeError as exc:
+            if str(exc).startswith("http_status_4") or str(exc) in {"download_too_large","invalid_content_length"}: raise
+            last_error=exc
+            if attempt>=3: raise
+            time.sleep(.1*(2**attempt))
+        except requests.RequestException as exc:
+            last_error=exc
+            if attempt>=3: raise RuntimeError("download_network_failure") from exc
+            time.sleep(.1*(2**attempt))
+        finally:
+            close=getattr(response,"close",None)
+            if close: close()
+    raise RuntimeError("download_network_failure") from last_error
+
+def _write_atomic(path,payload):
+    path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix=".hls-",suffix=".tmp",dir=path.parent)
+    try:
+        with os.fdopen(fd,"wb") as f: f.write(payload); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def _validate_geotiff(path,grid,*,expected_bands=DATASET_BANDS,parcel_geojson=None):
+    try:
+        with rasterio.open(path) as src:
+            if src.driver!="GTiff": raise ValueError("invalid_geotiff")
+            if src.count!=len(expected_bands): raise ValueError("incorrect_band_count")
+            if (src.width,src.height)!=(grid["width"],grid["height"]): raise ValueError("incorrect_dimensions")
+            if src.crs is None: raise ValueError("missing_crs")
+            if src.crs.to_string()!=grid["crs"]: raise ValueError("incorrect_crs")
+            expected=Affine(*grid["affine_transform"][:2],grid["affine_transform"][2],*grid["affine_transform"][3:5],grid["affine_transform"][5])
+            if not np.allclose(tuple(src.transform)[:6],tuple(expected)[:6],rtol=0,atol=1e-7): raise ValueError("incorrect_transform")
+            b=src.bounds; bounds=grid["bounds"]
+            if not np.allclose([b.left,b.bottom,b.right,b.top],bounds,rtol=0,atol=1e-6): raise ValueError("incorrect_bounds")
+            data=src.read(out_dtype="float32")
+            valid=data[6]
+            if not np.isfinite(valid).all() or not np.isin(valid,[0,1]).all(): raise ValueError("nonbinary_valid_mask")
+            if not np.isfinite(data[:6,valid==1]).all(): raise ValueError("nonfinite_valid_spectral_values")
+            if np.any(data[:6,valid==1]==NODATA): raise ValueError("nodata_in_valid_spectral_values")
+            if np.any(data[:6,valid==0]!=NODATA): raise ValueError("incorrect_nodata_values")
+            if any(src.descriptions) and tuple(src.descriptions)!=tuple(expected_bands): raise ValueError("incorrect_band_order")
+            coverage=float(valid.mean()*100)
+            parcel_coverage=None
+            if parcel_geojson is not None:
+                parcel=validate_geometry(parcel_geojson)
+                projected=shapely.transform(parcel,Transformer.from_crs("EPSG:4326",grid["crs"],always_xy=True).transform,interleaved=False)
+                parcel_mask=geometry_mask([mapping(projected)],out_shape=(grid["height"],grid["width"]),transform=src.transform,invert=True,all_touched=False)
+                parcel_pixels=int(parcel_mask.sum())
+                parcel_coverage=float(valid[parcel_mask].mean()*100) if parcel_pixels else None
+            profile=src.profile.copy()
+        return {"context_valid_pixel_pct":coverage,"parcel_valid_pixel_pct":parcel_coverage,"profile":profile}
+    except rasterio.errors.RasterioError as exc: raise ValueError("corrupt_geotiff") from exc
+
+def _validate_discovery_grid(discovery_report):
+    """Rebuild and compare the grid (resolution 1e-9 m, affine 1e-7 m, bounds 1e-6 m)."""
+    grid=discovery_report.get("spatial_grid") or {}
+    required=("crs","affine_transform","ee_crs_transform","bounds","width","height","resolution_m","patch_size","geometry_id","grid_id")
+    if any(key not in grid for key in required): raise SpatialInputError("invalid_discovery_grid")
+    try:
+        geometry=discovery_report.get("geometry")
+        validate_geometry(geometry)
+        if isinstance(grid["width"],bool) or not isinstance(grid["width"],int) or isinstance(grid["height"],bool) or not isinstance(grid["height"],int): raise ValueError
+        if isinstance(grid["patch_size"],bool) or not isinstance(grid["patch_size"],int): raise ValueError
+        resolution=float(grid["resolution_m"])
+        if not math.isfinite(resolution) or resolution<=0: raise ValueError
+        expected=build_spatial_grid(geometry,resolution_m=resolution,width=grid["width"],height=grid["height"],patch_size=grid["patch_size"]).to_dict()
+        # CRS aliases are accepted semantically; grid identity and dimensions remain exact.
+        if PyCRS.from_user_input(grid["crs"]) != PyCRS.from_user_input(expected["crs"]): raise ValueError
+        for key in ("geometry_id","grid_id","width","height","patch_size"):
+            if grid[key]!=expected[key]: raise ValueError
+        if not math.isclose(float(grid["resolution_m"]),float(expected["resolution_m"]),rel_tol=0,abs_tol=1e-9): raise ValueError
+        for key in ("affine_transform","ee_crs_transform"):
+            if not np.allclose(np.asarray(grid[key],dtype=float),np.asarray(expected[key],dtype=float),rtol=0,atol=1e-7): raise ValueError
+        if not np.allclose(np.asarray(grid["bounds"],dtype=float),np.asarray(expected["bounds"],dtype=float),rtol=0,atol=1e-6): raise ValueError
+    except Exception:
+        raise SpatialInputError("invalid_discovery_grid")
+    return grid
+
+def download_selected_scenes(discovery_report, output_dir, ee_client=None, http_client=None, *, max_bytes=64*1024*1024, quality_tolerance_pct=2.0):
+    """Download only report-selected HLS scenes into an empty dataset directory."""
+    if not isinstance(discovery_report,dict) or not discovery_report.get("plot_id"): raise SpatialInputError("invalid_discovery_report")
+    validate_plot_id(discovery_report["plot_id"])
+    if isinstance(max_bytes,bool) or not isinstance(max_bytes,int) or max_bytes<=0: raise SpatialInputError("invalid_max_response_size")
+    if isinstance(quality_tolerance_pct,bool) or not isinstance(quality_tolerance_pct,(int,float)) or not math.isfinite(float(quality_tolerance_pct)) or not 0<=float(quality_tolerance_pct)<=100: raise SpatialInputError("invalid_quality_tolerance")
+    selected=discovery_report.get("selected_scenes",[]); out=Path(output_dir)
+    out.mkdir(parents=True,exist_ok=True)
+    if any(out.iterdir()): raise SpatialInputError("output_directory_must_be_empty")
+    grid=_validate_discovery_grid(discovery_report)
+    try:
+        min_parcel=float(discovery_report.get("minimum_parcel_valid_pixel_pct",90))
+        min_context=float(discovery_report.get("minimum_context_valid_pixel_pct",90))
+        if not all(math.isfinite(x) and 0<=x<=100 for x in (min_parcel,min_context)): raise ValueError
+        needed=discovery_report.get("minimum_historical_references",8)
+        if isinstance(needed,bool) or not isinstance(needed,int) or needed<3: raise ValueError
+    except (TypeError,ValueError,OverflowError): raise SpatialInputError("invalid_discovery_quality_configuration")
+    parsed_days=[]
+    for scene in selected:
+        try: parsed_days.append(date.fromisoformat(scene.get("date")))
+        except (TypeError,ValueError,AttributeError): pass
+    if len(set(parsed_days))!=len(parsed_days): raise SpatialInputError("duplicate_selected_dates")
+    if not selected: return {"status":"unavailable","downloaded_scenes":[],"failures":[],"missing_data_reasons":["no_selected_scenes"]}
+    try: ee=initialize_earth_engine(ee_client)
+    except Exception: return {"status":"provider_error","downloaded_scenes":[],"failures":[],"missing_data_reasons":["provider_error"]}
+    owns_http=http_client is None; http=http_client or _http_session(); downloaded=[]; failures=[]
+    for scene in selected:
+        if not isinstance(scene,dict):
+            failures.append({"scene_id":None,"date":None,"reason":"invalid_scene_metadata"}); continue
+        scene_id=scene.get("scene_id"); day=scene.get("date")
+        if not isinstance(scene_id,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}",scene_id) or ".." in scene_id or not day:
+            failures.append({"scene_id":None,"date":day,"reason":"invalid_scene_identifier_or_date"}); continue
+        filename=None; destination=None
+        normalized=None; tmp=None
+        try:
+            parsed_day=date.fromisoformat(day)
+            date_range=discovery_report.get("requested_date_range",{})
+            if date_range and not (date.fromisoformat(date_range["start"])<=parsed_day<=date.fromisoformat(date_range["end"])): raise ValueError("scene_outside_requested_date_range")
+            for key in ("context_valid_pixel_pct","parcel_valid_pixel_pct"):
+                quality=scene.get(key)
+                if quality is not None and (not isinstance(quality,(int,float)) or not math.isfinite(float(quality)) or not 0<=float(quality)<=100): raise ValueError("invalid_quality_percentage")
+            filename=_scene_filename(day); destination=out/filename
+            image=ee.Image(f"{SOURCE}/{scene_id}"); valid=build_valid_mask(image,ee)
+            spectral=image.select(BANDS).updateMask(valid).unmask(NODATA,False).toFloat()
+            export=spectral.addBands(valid.toFloat()).select(DATASET_BANDS)
+            url=export.getDownloadURL({"crs":grid["crs"],"crs_transform":grid["ee_crs_transform"],"dimensions":[grid["width"],grid["height"]],"format":"GEO_TIFF"})
+            payload=_download_bytes(http,url,max_bytes=max_bytes)
+            # Validate a staging raster before atomic publication.
+            fd,tmp=tempfile.mkstemp(prefix=".hls-",suffix=".tif",dir=out); os.close(fd)
+            try:
+                Path(tmp).write_bytes(payload)
+                validation=_validate_geotiff(tmp,grid,parcel_geojson=discovery_report.get("geometry"))
+                # Normalize metadata (no reflectance changes) to avoid RGB photometric tags on 7-band data.
+                fd,normalized=tempfile.mkstemp(prefix=".hls-",suffix=".tif",dir=out); os.close(fd)
+                with rasterio.open(tmp) as src:
+                    prof=src.profile.copy(); prof.update(driver="GTiff",count=7,photometric="MINISBLACK",interleave="band",nodata=NODATA)
+                    with rasterio.open(normalized,"w",**prof) as dst:
+                        for band in range(1,8): dst.write(src.read(band),band); dst.set_band_description(band,DATASET_BANDS[band-1])
+                post=_validate_geotiff(normalized,grid,parcel_geojson=discovery_report.get("geometry"))
+                pct=post["context_valid_pixel_pct"]; parcel_pct=post["parcel_valid_pixel_pct"]
+                expected=scene.get("context_valid_pixel_pct"); expected_parcel=scene.get("parcel_valid_pixel_pct")
+                discrepancy=abs(pct-float(expected)) if expected is not None else None
+                parcel_discrepancy=abs(parcel_pct-float(expected_parcel)) if parcel_pct is not None and expected_parcel is not None else None
+                if discrepancy is not None and discrepancy>quality_tolerance_pct: raise ValueError("download_context_quality_discrepancy")
+                if parcel_discrepancy is not None and parcel_discrepancy>quality_tolerance_pct: raise ValueError("download_parcel_quality_discrepancy")
+                if parcel_pct is None: raise ValueError("parcel_has_no_grid_pixel_centers")
+                if pct<min_context: raise ValueError("context_coverage_below_threshold")
+                if parcel_pct<min_parcel: raise ValueError("parcel_coverage_below_threshold")
+                os.replace(normalized,destination)
+            finally:
+                for candidate in (tmp,normalized):
+                    if candidate and os.path.exists(candidate): os.unlink(candidate)
+            downloaded.append({**scene,"filename":filename,"downloaded_context_valid_pixel_pct":pct,"downloaded_parcel_valid_pixel_pct":parcel_pct,"quality_delta_pct":discrepancy,"downloaded_parcel_quality_delta_pct":parcel_discrepancy,"download_status":"validated"})
+        except Exception as exc:
+            if destination is not None: destination.unlink(missing_ok=True)
+            safe_codes={"http_status_400","http_status_401","http_status_403","http_status_404","http_status_429","http_status_500","http_status_502","http_status_503","http_status_504","download_too_large","invalid_content_length","corrupt_geotiff","incorrect_band_count","incorrect_dimensions","missing_crs","incorrect_crs","incorrect_transform","incorrect_bounds","nonbinary_valid_mask","nonfinite_valid_spectral_values","nodata_in_valid_spectral_values","incorrect_nodata_values","incorrect_band_order","download_context_quality_discrepancy","download_parcel_quality_discrepancy","context_coverage_below_threshold","parcel_coverage_below_threshold","parcel_has_no_grid_pixel_centers","invalid_quality_percentage","scene_outside_requested_date_range"}
+            message=str(exc)
+            reason=message if message in safe_codes else "invalid_scene_identifier_or_date" if isinstance(exc,(ValueError,TypeError)) and (filename is None) else type(exc).__name__
+            failures.append({"scene_id":scene_id,"date":day,"reason":reason})
+    if owns_http:
+        close=getattr(http,"close",None)
+        if close: close()
+    target=discovery_report.get("target_date"); target_ok=any(x["date"]==target for x in downloaded)
+    refs=[x["date"] for x in downloaded if x["date"]<target] if target else []
+    complete=len(downloaded)>=2 and len(refs)>=needed and target_ok and not failures and not discovery_report.get("provider_search_truncated") and not discovery_report.get("acquisition_selection_truncated")
+    status="complete" if complete else "partial" if downloaded else "unavailable"
+    return {"status":status,"downloaded_scenes":downloaded,"failures":failures,"target_date":target,"requested_target_date":target,"target_downloaded":target_ok,"historical_reference_dates":refs,"change_detection_usable":target_ok and len(downloaded)>=2,"temporal_anomaly_usable":target_ok and len(refs)>=needed,"missing_data_reasons":(["target_acquisition_download_failed"] if target and not target_ok else [])+(["insufficient_successful_acquisitions"] if len(downloaded)<2 else [])+(["insufficient_historical_references"] if len(refs)<needed else [])+(discovery_report.get("missing_data_reasons",[]) if discovery_report.get("provider_search_truncated") or discovery_report.get("acquisition_selection_truncated") else [])}
+
+def prepare_hls_dataset(plot_id,geojson,start_date,end_date,config,output_dir,ee_client=None,http_client=None):
+    """Discover then download selected HLS scenes, writing preprocessing-compatible metadata."""
+    validate_plot_id(plot_id); start,end=validate_date_range(start_date,end_date)
+    discovery=discover_hls(plot_id,geojson,start,end,config,ee_client)
+    if discovery.get("execution_status")=="provider_error": return {"discovery":discovery,"download":{"status":"provider_error","downloaded_scenes":[],"failures":[],"missing_data_reasons":["provider_error"]}}
+    result=download_selected_scenes(discovery,output_dir,ee_client,http_client,quality_tolerance_pct=float(config.get("quality_tolerance_pct",2)))
+    grid=discovery["spatial_grid"]
+    meta={"plot_id":plot_id,"source":SOURCE,"start_date":start.isoformat(),"end_date":end.isoformat(),"geometry":geojson,"geometry_id":grid.get("geometry_id"),"grid_id":grid.get("grid_id"),"crs":grid["crs"],"transform":grid["affine_transform"],"bounds":grid["bounds"],"width":grid["width"],"height":grid["height"],"resolution":grid["resolution_m"],"bands":DATASET_BANDS,"reflectance_representation":"no conversion or clipping applied; downstream preprocessor expects physical reflectance; live Earth Engine provider scale has not been independently verified","reflectance_conversion_applied":False,"nodata":NODATA,"available_acquisitions":discovery.get("available_scene_count",0),"eligible_acquisitions":discovery.get("eligible_scene_count",0),"selected_acquisitions":len(discovery.get("selected_scenes",[])),"minimum_historical_references":discovery.get("minimum_historical_references",8),"minimum_parcel_valid_pixel_pct":discovery.get("minimum_parcel_valid_pixel_pct"),"minimum_context_valid_pixel_pct":discovery.get("minimum_context_valid_pixel_pct"),"provider_search_truncated":discovery.get("provider_search_truncated",False),"acquisition_selection_truncated":discovery.get("acquisition_selection_truncated",False),"quality_report":discovery.get("rejected_scenes",[])+discovery.get("selected_scenes",[]),"scenes":sorted(result["downloaded_scenes"],key=lambda s:s["date"]),"download_failures":result["failures"],"target_date":result.get("requested_target_date"),"requested_target_date":result.get("requested_target_date"),"target_downloaded":result.get("target_downloaded",False),"analysis_authorized":bool(result.get("target_downloaded")),"historical_reference_dates":result.get("historical_reference_dates",[]),"change_detection_usable":result.get("change_detection_usable",False),"temporal_anomaly_usable":result.get("temporal_anomaly_usable",False),"status":result["status"],"missing_data_reasons":result["missing_data_reasons"]}
+    Path(output_dir).mkdir(parents=True,exist_ok=True)
+    payload=json.dumps(meta,allow_nan=False,indent=2).encode()
+    _write_atomic(Path(output_dir)/"metadata.json",payload)
+    return {"discovery":discovery,"download":result,"metadata":meta}
+
+
 def acquire(geometry: dict, plot_id: str, start_date: date, end_date: date,
             output_dir: Path, *, min_parcel_valid_pct=90, min_context_valid_pct=90,
             max_acquisitions=20, image_size=224, resolution=30) -> dict:
-    if not plot_id or start_date > end_date or not 1 <= max_acquisitions <= 100:
-        raise ValueError("invalid_request")
-    try:
-        import ee
-    except ImportError as exc:
-        raise RuntimeError("earth_engine_unavailable") from exc
-    from shapely.geometry import shape
-    from pyproj import Transformer
-    roi_shape = shape(geometry.get("geometry", geometry))
-    if roi_shape.geom_type not in {"Polygon", "MultiPolygon"} or not roi_shape.is_valid or roi_shape.is_empty:
-        raise ValueError("invalid_geometry")
-    ee.Initialize(project=__import__("os").environ["GEE_PROJECT_ID"])
-    roi = ee.Geometry(roi_shape.__geo_interface__)
-    lon, lat = roi.centroid(1).coordinates().getInfo()
-    zone = max(1, min(60, math.floor((lon + 180) / 6) + 1))
-    epsg = (32600 if lat >= 0 else 32700) + zone
-    crs = f"EPSG:{epsg}"
-    x, y = Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(lon, lat)
-    half = image_size * resolution / 2
-    xmin, ymax = math.floor((x-half)/resolution)*resolution, math.ceil((y+half)/resolution)*resolution
-    xmax, ymin = xmin + image_size*resolution, ymax - image_size*resolution
-    transform = [resolution, 0, xmin, 0, -resolution, ymax]
-    context = ee.Geometry.Rectangle([xmin,ymin,xmax,ymax], proj=crs, geodesic=False)
-    if not context.contains(roi, 1).getInfo(): raise ValueError("plot_exceeds_context")
-    collection = ee.ImageCollection(SOURCE).filterBounds(roi).filterDate(start_date.isoformat(), (end_date+timedelta(days=1)).isoformat())
-    count = int(collection.size().getInfo())
-    if not count: raise RuntimeError("no_hls_imagery")
-    def assess(img):
-        spectral=img.select(BANDS); valid=img.select("Fmask").bitwiseAnd(31).eq(0).And(spectral.mask().reduce(ee.Reducer.min())).unmask(0,False)
-        parcel=valid.reduceRegion(ee.Reducer.mean(),roi,resolution,crs=crs,crsTransform=transform,maxPixels=1000000).get("constant")
-        surrounding=valid.reduceRegion(ee.Reducer.mean(),context,resolution,crs=crs,crsTransform=transform,maxPixels=1000000).get("constant")
-        return img.set({"qatra_parcel":parcel,"qatra_context":surrounding})
-    evaluated=collection.map(assess)
-    rows=evaluated.toList(count).map(lambda img: ee.Dictionary({"id":ee.Image(img).get("system:index"),"date":ee.Image(img).date().format("YYYY-MM-dd"),"parcel":ee.Image(img).get("qatra_parcel"),"context":ee.Image(img).get("qatra_context")})).getInfo()
-    quality=[]; daily={}
-    for r in rows:
-        p=float(r.get("parcel") or 0)*100; c=float(r.get("context") or 0)*100
-        ok=p>=min_parcel_valid_pct and c>=min_context_valid_pct
-        item={"date":r["date"],"scene_id":r["id"],"parcel_valid_pct":p,"context_valid_pct":c,"eligible":ok}; quality.append(item)
-        if ok and (r["date"] not in daily or c>daily[r["date"]]["context_valid_pct"]): daily[r["date"]]=item
-    selected=sorted(daily.values(),key=lambda a:a["date"])[-max_acquisitions:]
-    if not selected: raise RuntimeError("no_quality_eligible_acquisitions")
-    output_dir.mkdir(parents=True,exist_ok=True)
-    metadata={"source":SOURCE,"plot_id":plot_id,"geometry":geometry,"start_date":start_date.isoformat(),"end_date":end_date.isoformat(),"crs":crs,"resolution":resolution,"width":image_size,"height":image_size,"bands":BANDS+["valid"],"transform":transform,"bounds":[xmin,ymin,xmax,ymax],"available_acquisitions":count,"eligible_acquisitions":len(daily),"truncated":len(daily)>len(selected),"quality_report":quality,"scenes":[]}
-    for s in selected:
-        img=ee.Image(f"{SOURCE}/{s['scene_id']}"); mask=img.select("Fmask").bitwiseAnd(31).eq(0).And(img.select(BANDS).mask().reduce(ee.Reducer.min())).unmask(0,False)
-        export=img.select(BANDS).updateMask(mask).unmask(-9999,False).toFloat().addBands(mask.toFloat())
-        url=export.getDownloadURL({"crs":crs,"crs_transform":transform,"dimensions":[image_size,image_size],"format":"GEO_TIFF"})
-        name=f"hls_{s['date']}.tif"; response=requests.get(url,timeout=180); response.raise_for_status(); (output_dir/name).write_bytes(response.content)
-        metadata["scenes"].append({**s,"filename":name})
-    metadata["status"]="complete" if len(selected)>=2 else "insufficient_acquisitions"
-    (output_dir/"metadata.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
-    return metadata
+    """Backward-compatible dataset entry point using shared discovery and grid logic."""
+    config={"min_parcel_valid_pct":min_parcel_valid_pct,"min_context_valid_pct":min_context_valid_pct,
+            "max_acquisitions":max_acquisitions,"search_limit":max(500,max_acquisitions),
+            "min_reference_acquisitions":8,"image_size":image_size,"resolution":resolution,"patch_size":16}
+    result=prepare_hls_dataset(plot_id,geometry,start_date,end_date,config,output_dir)
+    return result.get("metadata",result)

@@ -91,3 +91,12 @@ def test_spatial_grid_dict_is_json_serializable():
     grid=build_spatial_grid(POLY)
     decoded=json.loads(json.dumps(grid.to_dict()))
     assert decoded["crs"]==grid.crs and decoded["ee_crs_transform"]==list(grid.ee_crs_transform)
+
+def test_discovery_preserves_geometry_and_effective_quality_configuration():
+    geometry=POLY
+    cfg={**CFG,"min_parcel_valid_pct":87,"min_context_valid_pct":93,"min_reference_acquisitions":9}
+    r=discover_hls("MA-1",geometry,"2026-01-01","2026-01-01",cfg,MockEE([row("scene","2026-01-01")]))
+    assert r["geometry"]==geometry
+    assert r["minimum_parcel_valid_pixel_pct"]==87
+    assert r["minimum_context_valid_pixel_pct"]==93
+    assert r["minimum_historical_references"]==9

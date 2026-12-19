@@ -58,6 +58,26 @@ Example response shape:
 
 Run offline tests from the service directory with `python -m pytest -q --basetemp=/tmp/prithvi-pytest tests`; mocked discovery does not require credentials or network access.
 
+## Phase 1B.3 selected-scene download
+
+Public functions:
+
+```python
+download_selected_scenes(discovery_report, output_dir, ee_client=None, http_client=None, *, max_bytes=67108864, quality_tolerance_pct=2.0) -> dict
+prepare_hls_dataset(plot_id, geojson, start_date, end_date, config, output_dir, ee_client=None, http_client=None) -> dict
+acquire(geometry, plot_id, start_date, end_date, output_dir, *, min_parcel_valid_pct=90, min_context_valid_pct=90, max_acquisitions=20, image_size=224, resolution=30) -> dict
+```
+
+`prepare_hls_dataset` discovers once and downloads only the returned `selected_scenes`. `download_selected_scenes` uses the exact report grid and never performs a second scene selection. Output must be a new/empty directory. Dataset files are named `hls_YYYY-MM-DD.tif`; `metadata.json` is written atomically and is directly consumable by the existing preprocessing loader. A scene is listed in `metadata.json` only after validation.
+
+Raster bands are exactly `B2, B3, B4, B8A, B11, B12, valid`. The validated prototype datasets store physical reflectance values (typically near 0–1, with legitimate negative or above-one samples retained); this downloader makes no scaling conversion and does not clip. The original prototype also exported the Earth Engine bands without an explicit scale conversion. The exact values returned by the live Earth Engine HLS endpoint have not yet been independently verified in this environment; perform a live sample comparison against the provider documentation and an exported scene before enabling any conversion. The downstream preprocessor expects physical values and applies its existing pretrained mean/std normalization divided by 10000. `valid` is binary and follows Fmask bits 0–4 plus all six spectral data masks, with `unmask(0, False)` so outside-footprint cells are invalid. TIFFs are normalized to explicit seven-band MINISBLACK metadata without altering pixel values. The validator checks count/order, CRS, transform/bounds, dimensions, finite valid spectral values, binary mask, and nodata (`-9999` in all six spectral bands where valid is zero); it computes actual context and parcel coverage and checks both against discovery estimates and the configured minimum thresholds. Quality checks run before atomic publication (2 percentage-point comparison tolerance by default).
+
+Downloads use connect/read timeouts, bounded HTTP retries for transient failures and interrupted streams, do not retry permanent client errors, enforce a 64 MiB default response limit, use short atomic staging filenames, close internally-created HTTP sessions and clean staging files on failure. Output directories must be empty. Reports contain stable error codes and never return signed URLs, credentials or absolute paths. Failed target downloads remain failures; an earlier scene is not substituted and the existing analysis entry point rejects metadata that authorizes no target. Dataset execution status is `complete` only when all selected acquisitions download, the requested target is present, reference requirements are met, and discovery was not truncated; otherwise successful partial data are retained with `partial` status. Scientific usability for change detection and temporal anomaly analysis is reported separately.
+
+Before any provider initialization, the downloader validates the stored geometry and reconstructs the expected `SpatialGrid`. It compares CRS semantically, identifiers and discrete grid dimensions exactly, resolution within `1e-9 m`, affine coefficients within `1e-7 m`, and projected bounds within `1e-6 m`; it rejects mismatches instead of repairing the report.
+
+The legacy `acquire` signature is retained but now delegates through shared discovery and download logic. This replaces the former duplicate grid, selection, quality and download path. Tests can inject an EE-like object and HTTP client; `python -m pytest -q --basetemp=/tmp/prithvi-pytest tests` runs without network or credentials.
+
 ## AGRI-001 regression
 
 Run the offline regression using the existing `qatra-prithvi:latest` image, bind mounting this service and the external `model/data_agri_001` dataset. The expected reference is 20 dates ending 2026-12-13, 19 historical references, 99.308434% shared valid coverage, 194 valid patches, embedding cube `(20,14,14,192)`, one Prithvi anomaly, zero NDVI anomalies, one NDMI anomaly, zero overlap, Prithvi max z-score 5.259023. Compare raster pixel arrays, geotransform, CRS and NoData masks with `results_agri_001_full`; do not tune thresholds to match.
