@@ -1,0 +1,9 @@
+FROM qatra-prithvi:latest
+WORKDIR /app
+COPY requirements.txt .
+# Development can reuse the supplied image without reinstalling its model stack.
+RUN python -m pip install --no-cache-dir fastapi==0.115.6 'uvicorn[standard]==0.34.0' pydantic==2.10.4 earthengine-api==1.4.3 requests==2.32.3 shapely==2.0.6 pyproj==3.7.0
+COPY app ./app
+COPY config ./config
+ENV PRITHVI_DATA_ROOT=/data PRITHVI_CONFIG=/app/config/prithvi_config.json OMP_NUM_THREADS=2
+CMD ["uvicorn","app.main:app","--host","0.0.0.0","--port","8090","--workers","1"]

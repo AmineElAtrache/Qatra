@@ -1,0 +1,1 @@
+{"image_size":224,"resolution":30,"min_parcel_valid_pct":90,"min_context_valid_pct":90,"max_acquisitions":20,"min_reference_acquisitions":8,"anomaly_threshold":3.5}
