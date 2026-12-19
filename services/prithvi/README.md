@@ -14,6 +14,25 @@ Artifacts are reported as run-relative IDs in `artifact_manifest`; paths outside
 
 Each spatial patch is 16×16 source pixels at 30 m (480×480 m, 23.04 ha), representing context around rather than the parcel itself. Inference is single-frame; temporal and location coordinates are not supplied to the TL model. Historical median/MAD calibration is limited, neighborhood quality is not calibrated confidence, and evidence is spectral/temporal association rather than formal causal attribution. An anomaly is not proof of stress, drought, disease, or irrigation need.
 
+## Phase 1B.1 spatial acquisition contract
+
+The pure spatial helpers in `app.acquisition` do not initialize Earth Engine or access the network:
+
+```python
+from app.acquisition import build_spatial_grid, validate_date_range, validate_plot_id
+
+plot_id = validate_plot_id("MA-004")
+start, end = validate_date_range("2026-12-01", "2026-12-19")
+grid = build_spatial_grid({"type": "Polygon", "coordinates": [[[-5.92, 35.75], [-5.91, 35.75], [-5.91, 35.76], [-5.92, 35.76], [-5.92, 35.75]]]})
+print(grid.crs, grid.ee_crs_transform, grid.grid_id)
+```
+
+`validate_geometry` accepts valid WGS84 GeoJSON Polygon/MultiPolygon and preserves holes. It rejects empty, non-finite, out-of-range, topologically invalid, antimeridian and polar geometries without repair. `validate_date_range(start_date, end_date)` and `validate_plot_id(plot_id)` independently validate the other request inputs. `select_utm_crs(longitude, latitude)` returns a northern EPSG:326xx or southern EPSG:327xx UTM code using explicit longitude/latitude axis order.
+
+`build_spatial_grid(geojson, resolution_m=30, width=224, height=224, patch_size=16)` returns a deterministic `SpatialGrid`: projected CRS, Rasterio affine and Earth Engine `crsTransform`, projected bounds, WGS84 context polygon, dimensions, resolution, projected/geographic centroid, projected plot and context areas, patch dimensions/resolution, and deterministic geometry/grid hashes. It follows the prototype convention: context centered on the geographic plot centroid projected to UTM, with a north-up 224×224 grid, 30 m pixels and 6720 m square extent. The helper rejects a plot that does not fit. Acquisitions can reuse the returned grid across all dates. Dynamic HLS search/download is not part of Phase 1B.1.
+
+Shapely and pyproj are declared by the service. The test image's runtime availability was not independently checked in this task; import them to verify before running the offline suite. No Earth Engine authentication or model weights are needed by spatial tests.
+
 ## AGRI-001 regression
 
 Run the offline regression using the existing `qatra-prithvi:latest` image, bind mounting this service and the external `model/data_agri_001` dataset. The expected reference is 20 dates ending 2026-12-13, 19 historical references, 99.308434% shared valid coverage, 194 valid patches, embedding cube `(20,14,14,192)`, one Prithvi anomaly, zero NDVI anomalies, one NDMI anomaly, zero overlap, Prithvi max z-score 5.259023. Compare raster pixel arrays, geotransform, CRS and NoData masks with `results_agri_001_full`; do not tune thresholds to match.

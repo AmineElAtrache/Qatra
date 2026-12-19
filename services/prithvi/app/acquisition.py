@@ -4,9 +4,101 @@ import json, math
 from datetime import date, timedelta
 from pathlib import Path
 import requests
+from dataclasses import dataclass, asdict
+from datetime import datetime
+import hashlib
+from shapely.geometry import shape, box, mapping
+from shapely.ops import transform as transform_geometry
+from pyproj import Transformer
 
 BANDS = ["B2", "B3", "B4", "B8A", "B11", "B12"]
 SOURCE = "NASA/HLS/HLSS30/v002"
+
+class SpatialInputError(ValueError):
+    """Invalid or unsupported geometry, dates, identifier, or context extent."""
+
+@dataclass(frozen=True)
+class SpatialGrid:
+    crs: str
+    affine_transform: tuple[float, float, float, float, float, float]
+    ee_crs_transform: tuple[float, float, float, float, float, float]
+    bounds: tuple[float, float, float, float]
+    context_geometry: dict
+    width: int
+    height: int
+    resolution_m: float
+    centroid_lonlat: tuple[float, float]
+    centroid_projected: tuple[float, float]
+    plot_area_m2: float
+    context_area_m2: float
+    patch_size: int
+    patch_resolution_m: float
+    geometry_id: str
+    grid_id: str
+
+def validate_plot_id(plot_id: str) -> str:
+    if not isinstance(plot_id,str) or not plot_id or len(plot_id)>64 or plot_id in {".",".."} or not all(c.isalnum() or c in "-_" for c in plot_id):
+        raise SpatialInputError("invalid_plot_id")
+    return plot_id
+
+def validate_date_range(start_date, end_date):
+    def parse(v):
+        if isinstance(v,datetime): return v.date()
+        if isinstance(v,date): return v
+        try: return date.fromisoformat(str(v))
+        except (TypeError,ValueError) as exc: raise SpatialInputError("invalid_date") from exc
+    start,end=parse(start_date),parse(end_date)
+    if start>end: raise SpatialInputError("invalid_date_range")
+    return start,end
+
+def validate_geometry(geojson):
+    if not isinstance(geojson,dict): raise SpatialInputError("invalid_geometry")
+    obj=geojson.get("geometry",geojson)
+    if not isinstance(obj,dict) or obj.get("type") not in {"Polygon","MultiPolygon"}: raise SpatialInputError("unsupported_geometry_type")
+    coords=obj.get("coordinates")
+    if not coords: raise SpatialInputError("empty_geometry")
+    def scan(value):
+        if isinstance(value,(list,tuple)):
+            if len(value)>=2 and all(isinstance(x,(int,float)) for x in value[:2]):
+                lon,lat=value[:2]
+                if not math.isfinite(lon) or not math.isfinite(lat): raise SpatialInputError("nonfinite_coordinate")
+                if not -180<=lon<=180 or not -90<=lat<=90: raise SpatialInputError("coordinate_out_of_range")
+                return [(float(lon),float(lat))]
+            return [point for child in value for point in scan(child)]
+        raise SpatialInputError("invalid_coordinates")
+    points=scan(coords)
+    if not points: raise SpatialInputError("empty_geometry")
+    if max(x for x,_ in points)-min(x for x,_ in points)>180 or any(abs(a[0]-b[0])>180 for a,b in zip(points,points[1:])): raise SpatialInputError("antimeridian_unsupported")
+    if max(lat for _,lat in points)>=84 or min(lat for _,lat in points)<=-80: raise SpatialInputError("polar_geometry_unsupported")
+    try: geom=shape(obj)
+    except Exception as exc: raise SpatialInputError("invalid_geometry") from exc
+    if geom.is_empty: raise SpatialInputError("empty_geometry")
+    if geom.geom_type not in {"Polygon","MultiPolygon"}: raise SpatialInputError("unsupported_geometry_type")
+    if not geom.is_valid: raise SpatialInputError("invalid_geometry_topology")
+    return geom
+
+def select_utm_crs(longitude: float, latitude: float) -> str:
+    if not math.isfinite(longitude) or not math.isfinite(latitude) or not -180<=longitude<=180 or not -80<latitude<84:
+        raise SpatialInputError("utm_location_unsupported")
+    zone=max(1,min(60,int(math.floor((longitude+180)/6)+1)))
+    return f"EPSG:{32600+zone if latitude>=0 else 32700+zone}"
+
+def build_spatial_grid(geojson, *, resolution_m=30, width=224, height=224, patch_size=16) -> SpatialGrid:
+    geom=validate_geometry(geojson)
+    if any(not isinstance(v,int) or v<=0 for v in (width,height,patch_size)) or not math.isfinite(float(resolution_m)) or resolution_m<=0 or width%patch_size or height%patch_size:
+        raise SpatialInputError("invalid_grid_parameters")
+    center=geom.centroid; lon,lat=float(center.x),float(center.y); crs=select_utm_crs(lon,lat)
+    project=Transformer.from_crs("EPSG:4326",crs,always_xy=True).transform
+    projected=transform_geometry(project,geom); cx,cy=project(lon,lat)
+    halfx=width*resolution_m/2; halfy=height*resolution_m/2
+    xmin,ymin,xmax,ymax=cx-halfx,cy-halfy,cx+halfx,cy+halfy
+    context=box(xmin,ymin,xmax,ymax)
+    if not context.covers(projected): raise SpatialInputError("unsupported_extent")
+    affine=(float(resolution_m),0.0,float(xmin),0.0,-float(resolution_m),float(ymax))
+    geometry_id=hashlib.sha256(geom.wkb).hexdigest()[:16]
+    gid=hashlib.sha256(json.dumps([geometry_id,crs,affine,width,height,patch_size],separators=(",",":")).encode()).hexdigest()[:16]
+    inverse=Transformer.from_crs(crs,"EPSG:4326",always_xy=True).transform
+    return SpatialGrid(crs,affine,affine,(xmin,ymin,xmax,ymax),mapping(transform_geometry(inverse,context)),width,height,float(resolution_m),(lon,lat),(float(cx),float(cy)),float(projected.area),float(context.area),patch_size,float(resolution_m*patch_size),geometry_id,gid)
 
 def acquire(geometry: dict, plot_id: str, start_date: date, end_date: date,
             output_dir: Path, *, min_parcel_valid_pct=90, min_context_valid_pct=90,
