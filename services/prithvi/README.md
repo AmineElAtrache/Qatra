@@ -93,7 +93,7 @@ $service = (Resolve-Path .\services\prithvi).Path
 @'
 import pytest
 raise SystemExit(pytest.main(["-q", "--basetemp=/tmp/prithvi-pytest", "/app/tests"]))
-'@ | docker run --rm -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache" --entrypoint python qatra-prithvi-test:latest -
+'@ | docker run --rm -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" --entrypoint python qatra-prithvi-test:latest -
 ```
 
 The comparator can be run against mounted reference and current output directories:
@@ -111,3 +111,70 @@ docker run --rm -i -v "${service}:/app:ro" -v "${reference}:/reference:ro" -v "$
 - Temporal and location embeddings are not currently supplied to the model.
 - Anomaly evidence must not directly trigger irrigation recommendations.
 - GeoTIFF warnings about Photometric interpretation and ExtraSamples remain for Phase 1B metadata cleanup; they were not suppressed and did not affect the confirmed grid/value/mask comparisons.
+
+## Phase 1C.1 service foundation
+
+The FastAPI process uses a lifespan manager to load one pretrained `Prithvi-EO-2.0-tiny-TL` feature extractor during startup. The existing `run_analysis(..., model=...)` injection path receives that same extractor for the retained synchronous internal route; it does not construct another neural model per request. Startup failure leaves the process live for health checks while readiness reports `failed` and the analysis/model-info routes remain unavailable. Shutdown moves the service to `stopping` and releases its model reference. The `qatra.prithvi` namespace emits JSON structured lifecycle events, model name, device, load duration and safe failure type directly to stderr; it does not reconfigure root or Uvicorn loggers.
+
+Endpoints:
+
+```text
+GET /health          -> {"status":"ok","service":"prithvi","experimental":true}
+GET /ready           -> {"status":"ready","ready":true} (503 with ready=false otherwise)
+GET /v1/model/info   -> model metadata (503 until ready)
+```
+
+Example model information:
+
+```json
+{
+  "model_name": "Prithvi-EO-2.0-tiny-TL",
+  "model_version": "Tiny-TL pretrained",
+  "pretrained": true,
+  "device": "cpu",
+  "expected_spectral_bands": ["B2", "B3", "B4", "B8A", "B11", "B12"],
+  "input_dimensions": [224, 224],
+  "source_resolution_m": 30.0,
+  "patch_size_pixels": 16,
+  "patch_resolution_m": 480.0,
+  "embedding_dimension": 192,
+  "scientific_maturity": "experimental",
+  "analysis_scope": "surrounding_context"
+}
+```
+
+Environment configuration is validated before app routes are registered: `PRITHVI_DATA_ROOT` (default `/data`), `PRITHVI_MODEL_CONFIG` (default service config; legacy `PRITHVI_CONFIG` remains supported), `PRITHVI_ANALYSIS_CONFIG` (default service config), `PRITHVI_DEVICE` (default `cpu`; `cuda`/`cuda:N` are accepted), `PRITHVI_CPU_THREADS` (default `2`, range 1–64), `PRITHVI_ENABLE_DOCS` (default `false`, accepts only `true` or `false`) and `PRITHVI_LOG_LEVEL` (default `INFO`; `DEBUG`, `INFO`, `WARNING`, `ERROR` and `CRITICAL` are accepted). Invalid settings keep the app importable with docs disabled and cause startup readiness to report failure. The analysis config and scientific parameters are loaded without altering thresholds. No package was added to production requirements; HTTPX and pytest are isolated in `requirements-test.txt`.
+
+Offline service and comparison tests are run from the service directory:
+
+```powershell
+python -m pytest -q --basetemp=/tmp/prithvi-pytest tests
+```
+
+The validated runtime image versions were FastAPI 0.115.6, Uvicorn 0.34.0, Pydantic 2.10.4, PyTorch 2.16.0+cpu, Rasterio 1.4.4 and Earth Engine 1.7.53. The test layer pins HTTPX 0.28.1 and pytest 9.2.0. Reproduce the image construction from the repository root (these commands are documented only; image builds are not part of Phase 1C.1 follow-up):
+
+```powershell
+$service = (Resolve-Path .\services\prithvi).Path
+Push-Location $service
+docker build -t qatra-prithvi-api:latest -f Dockerfile .
+docker build -t qatra-prithvi-api-test:latest -f Dockerfile.test .
+Pop-Location
+```
+
+Run the offline suite in the test image; the model loader tests use injected fake extractors, so this does not load/download weights or access Earth Engine. The corrected model cache mount is `/root/.cache/huggingface`:
+
+```powershell
+$service = (Resolve-Path .\services\prithvi).Path
+docker run --rm -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" --entrypoint python qatra-prithvi-api-test:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
+```
+
+For a real API smoke test, use the pre-existing model cache and `HF_HUB_OFFLINE=1` so startup fails rather than fetching weights if the cache is incomplete. Swagger and application logs can be enabled with `PRITHVI_ENABLE_DOCS=true` and `PRITHVI_LOG_LEVEL=INFO`:
+
+```powershell
+$service = (Resolve-Path .\services\prithvi).Path
+docker run --rm -p 127.0.0.1:8090:8090 -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" -v "qatra-prithvi-data:/data" -e HF_HUB_OFFLINE=1 -e PRITHVI_DATA_ROOT=/data -e PRITHVI_ENABLE_DOCS=true -e PRITHVI_LOG_LEVEL=INFO --entrypoint uvicorn qatra-prithvi-api:latest app.main:app --host 0.0.0.0 --port 8090 --workers 1
+```
+
+Then query `/health`, `/ready`, `/v1/model/info`, `/docs`, `/redoc` and `/openapi.json` on `http://127.0.0.1:8090`. With documentation disabled, the last three paths return 404.
+
+Model metadata describes an experimental context analysis. A 480 m patch summarizes surrounding landscape, not a parcel diagnosis; it is not a validated indicator of irrigation demand, water stress, or causal crop condition.

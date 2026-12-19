@@ -31,3 +31,29 @@ class AnalysisResponse(BaseModel):
     artifacts: list[str]
     missing_data_reasons: list[str]
     scientific_limitations: list[str]
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"]
+    service: Literal["prithvi"]
+    experimental: bool
+
+
+class ReadyResponse(BaseModel):
+    status: Literal["initializing", "ready", "failed", "stopping"]
+    ready: bool
+
+
+class ModelInfoResponse(BaseModel):
+    model_name: Literal["Prithvi-EO-2.0-tiny-TL"]
+    model_version: str
+    pretrained: bool
+    device: str
+    expected_spectral_bands: list[str]
+    input_dimensions: tuple[int, int]
+    source_resolution_m: float
+    patch_size_pixels: int
+    patch_resolution_m: float
+    embedding_dimension: int
+    scientific_maturity: Literal["experimental"]
+    analysis_scope: Literal["surrounding_context"]

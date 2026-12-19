@@ -1,8 +1,11 @@
 
 import time
+import logging
 import torch
 
 from terratorch.registry import BACKBONE_REGISTRY
+
+logger = logging.getLogger("qatra.prithvi.model")
 
 
 class PrithviFeatureExtractor:
@@ -31,8 +34,7 @@ class PrithviFeatureExtractor:
 
         self.model.eval()
 
-        print("Model loaded successfully")
-        print("Device:", self.device)
+        logger.info("pretrained_model_loaded", extra={"device":str(self.device)})
 
     def extract(self, image, valid_mask):
 
@@ -85,10 +87,6 @@ class PrithviFeatureExtractor:
 
             embeddings.append(features)
 
-            print(
-                f"{date} | "
-                f"Embedding: {tuple(features.shape)} | "
-                f"Time: {duration:.3f}s"
-            )
+            logger.debug("embedding_extracted", extra={"acquisition_date":date,"shape":tuple(features.shape),"duration_seconds":duration})
 
         return torch.stack(embeddings)

@@ -79,22 +79,19 @@ class SpectralComparison:
 
         history = cube[:-1]
         target = cube[-1]
-
-        median = np.nanmedian(
-            history,
-            axis=0
-        )
-
-        mad = np.nanmedian(
-            np.abs(history - median),
-            axis=0
-        )
-
-        scale = np.maximum(
-            1.4826 * mad,
-            self.min_robust_scale
-        )
-
+        # Compute only columns with at least one finite reference. This keeps
+        # invalid patches unavailable without triggering all-NaN reductions.
+        has_reference = np.isfinite(history).any(axis=0)
+        calculation_dtype = np.result_type(target.dtype, np.float32)
+        median = np.full(target.shape, np.nan, dtype=calculation_dtype)
+        mad = np.full(target.shape, np.nan, dtype=calculation_dtype)
+        if has_reference.any():
+            reference = history[:, has_reference]
+            center = np.nanmedian(reference, axis=0)
+            median[has_reference] = center
+            deviations = np.abs(reference - center)
+            mad[has_reference] = np.nanmedian(deviations, axis=0)
+        scale = np.maximum(1.4826 * mad, self.min_robust_scale)
         return (target - median) / scale
 
     def correlation(self, a, b):
