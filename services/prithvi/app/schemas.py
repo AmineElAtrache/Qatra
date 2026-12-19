@@ -1,6 +1,7 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
-from pydantic import BaseModel, Field, model_validator
+from uuid import UUID
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 class AnalysisRequest(BaseModel):
     plot_id: str = Field(min_length=1,max_length=64,pattern=r"^[A-Za-z0-9_-]+$")
@@ -10,6 +11,13 @@ class AnalysisRequest(BaseModel):
     min_parcel_valid_pct: float = Field(default=90,gt=0,le=100)
     min_context_valid_pct: float = Field(default=90,gt=0,le=100)
     max_acquisitions: int = Field(default=20,ge=2,le=40)
+
+    @field_validator("min_parcel_valid_pct", "min_context_valid_pct", mode="before")
+    @classmethod
+    def finite_numeric_threshold(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("threshold_must_be_numeric")
+        return value
     @model_validator(mode="after")
     def valid_dates(self):
         if self.start_date > self.end_date: raise ValueError("start_date must not exceed end_date")
@@ -57,3 +65,25 @@ class ModelInfoResponse(BaseModel):
     embedding_dimension: int
     scientific_maturity: Literal["experimental"]
     analysis_scope: Literal["surrounding_context"]
+
+
+class AnalysisJobAccepted(BaseModel):
+    analysis_id: UUID
+    technical_status: Literal["queued"]
+    status_url: str
+
+
+class AnalysisJobRecord(BaseModel):
+    analysis_id: UUID
+    plot_id: str
+    technical_status: Literal["queued", "running", "completed", "failed", "interrupted"]
+    current_stage: Literal["queued", "acquiring", "analyzing", "completed", "failed", "interrupted"]
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    execution_duration_seconds: float | None = None
+    safe_error_code: str | None = None
+    scientific_report_status: Literal["complete", "partial", "unavailable"] | None = None
+    missing_data_reasons: list[str] = Field(default_factory=list)
+    provider_search_truncated: bool = False
+    acquisition_selection_truncated: bool = False

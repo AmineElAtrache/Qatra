@@ -7,7 +7,7 @@ import pytest
 
 from app import main as service
 from app.main import ServiceSettings, create_app
-from app.schemas import AnalysisRequest, HealthResponse, ModelInfoResponse, ReadyResponse
+from app.schemas import HealthResponse, ModelInfoResponse, ReadyResponse
 
 
 def config_files(tmp_path):
@@ -73,22 +73,16 @@ def test_liveness_is_independent_of_model_startup():
     assert calls == []
 
 
-def test_existing_analysis_route_injects_the_process_model(tmp_path, monkeypatch):
+def test_existing_analysis_route_is_retired_for_queued_execution(tmp_path):
+    from fastapi import HTTPException
     settings = settings_for(tmp_path)
-    model = FakeModel()
-    app = create_app(settings=settings, model_loader=lambda _: model)
-    called = {}
-    monkeypatch.setattr(service, "acquire", lambda *args, **kwargs: None)
-    def run_analysis(*args, **kwargs):
-        called["model"] = kwargs.get("model")
-        return {"placeholder": True}
-    monkeypatch.setattr(service, "run_analysis", run_analysis)
-    request = AnalysisRequest(plot_id="P1", geometry={"type": "Polygon", "coordinates": []}, start_date="2026-01-01", end_date="2026-01-02")
+    app = create_app(settings=settings, model_loader=lambda _: FakeModel())
 
     async def exercise():
         async with app.router.lifespan_context(app):
-            endpoints(app)["/internal/v1/analysis"](request, SimpleNamespace(app=app))
-            assert called["model"] is model
+            with pytest.raises(HTTPException) as exc:
+                endpoints(app)["/internal/v1/analysis"](SimpleNamespace(app=app))
+            assert exc.value.status_code == 410
 
     asyncio.run(exercise())
 
@@ -115,6 +109,8 @@ def test_initialization_failure_stays_safe_and_reports_not_ready(tmp_path):
     {"PRITHVI_CPU_THREADS": "many"},
     {"PRITHVI_DEVICE": "tpu"},
     {"PRITHVI_DATA_ROOT": ""},
+    {"PRITHVI_MAX_PENDING_JOBS": "0"},
+    {"PRITHVI_MAX_PENDING_JOBS": "101"},
 ])
 def test_environment_configuration_rejects_invalid_values(env):
     with pytest.raises(ValueError, match="invalid_service_configuration"):
@@ -126,4 +122,4 @@ def test_environment_configuration_defaults_and_legacy_model_path(tmp_path):
     assert settings.data_root == tmp_path.resolve()
     assert settings.model_config_path == (tmp_path / "legacy.json").resolve()
     assert settings.device == "cpu" and settings.cpu_threads == 3
-
+    assert settings.max_pending_jobs == 3

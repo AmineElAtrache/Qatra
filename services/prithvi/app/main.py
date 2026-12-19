@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import json
+import math
 import os
 import re
 import sys
@@ -15,15 +16,34 @@ from typing import Any, Callable, Literal, Mapping
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .acquisition import BANDS, acquire
+from .acquisition import BANDS, prepare_hls_dataset, validate_date_range, validate_geometry, validate_plot_id
 from .pipeline import load_analysis_config, run_analysis
 from .preprocessing import HLSPreprocessor
 from .feature_extractor import PrithviFeatureExtractor
-from .schemas import AnalysisRequest, AnalysisResponse, HealthResponse, ModelInfoResponse, ReadyResponse
+from .schemas import AnalysisJobAccepted, AnalysisJobRecord, AnalysisRequest, HealthResponse, ModelInfoResponse, ReadyResponse
+from .job_manager import AnalysisJobManager, JobManagerStopping, JobPersistenceError, JobQueueFull
 
 logger = logging.getLogger("qatra.prithvi.service")
 LifecycleState = Literal["initializing", "ready", "failed", "stopping"]
 ModelLoader = Callable[["ServiceSettings"], Any]
+
+
+def _production_acquirer(analysis_config_path: Path) -> Callable[..., dict]:
+    """Use the same validated analysis configuration for acquisition and inference."""
+    def acquire_for_analysis(
+        geometry, plot_id, start_date, end_date, output_dir, *,
+        min_parcel_valid_pct, min_context_valid_pct, max_acquisitions,
+    ):
+        config = load_analysis_config(analysis_config_path)
+        config.update({
+            "min_parcel_valid_pct": min_parcel_valid_pct,
+            "min_context_valid_pct": min_context_valid_pct,
+            "max_acquisitions": max_acquisitions,
+        })
+        return prepare_hls_dataset(
+            plot_id, geometry, start_date, end_date, config, output_dir,
+        )
+    return acquire_for_analysis
 
 
 @dataclass(frozen=True)
@@ -35,11 +55,17 @@ class ServiceSettings:
     cpu_threads: int = 2
     enable_docs: bool = False
     log_level: str = "INFO"
+    max_pending_jobs: int = 3
+    job_shutdown_timeout_seconds: float = 5.0
 
     def __post_init__(self):
         if type(self.enable_docs) is not bool:
             raise ValueError("invalid_service_configuration")
         if not isinstance(self.log_level, str) or self.log_level.upper() not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError("invalid_service_configuration")
+        if isinstance(self.max_pending_jobs, bool) or not isinstance(self.max_pending_jobs, int) or not 1 <= self.max_pending_jobs <= 100:
+            raise ValueError("invalid_service_configuration")
+        if isinstance(self.job_shutdown_timeout_seconds, bool) or not isinstance(self.job_shutdown_timeout_seconds, (int, float)) or not math.isfinite(float(self.job_shutdown_timeout_seconds)) or not 0.1 <= float(self.job_shutdown_timeout_seconds) <= 60:
             raise ValueError("invalid_service_configuration")
 
     @classmethod
@@ -58,6 +84,8 @@ class ServiceSettings:
                 raise ValueError
             enable_docs = docs_raw == "true"
             log_level = env.get("PRITHVI_LOG_LEVEL", "INFO").strip().upper()
+            max_pending_jobs = int(env.get("PRITHVI_MAX_PENDING_JOBS", "3"))
+            shutdown_timeout = float(env.get("PRITHVI_JOB_SHUTDOWN_TIMEOUT_SECONDS", "5"))
             if not data_value.strip() or not model_value.strip() or not analysis_value.strip():
                 raise ValueError
             if device != "cpu" and not re.fullmatch(r"cuda(?::[0-9]+)?", device):
@@ -65,6 +93,8 @@ class ServiceSettings:
             if threads < 1 or threads > 64:
                 raise ValueError
             if log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+                raise ValueError
+            if not 1 <= max_pending_jobs <= 100 or not 0.1 <= shutdown_timeout <= 60:
                 raise ValueError
         except (AttributeError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError("invalid_service_configuration") from exc
@@ -76,6 +106,8 @@ class ServiceSettings:
             cpu_threads=threads,
             enable_docs=enable_docs,
             log_level=log_level,
+            max_pending_jobs=max_pending_jobs,
+            job_shutdown_timeout_seconds=shutdown_timeout,
         )
 
 
@@ -87,6 +119,7 @@ class ServiceRuntime:
     model_load_seconds: float | None = None
     failure_type: str | None = None
     configuration_failure_type: str | None = None
+    job_manager: AnalysisJobManager | None = None
 
 
 class _StructuredFormatter(logging.Formatter):
@@ -171,6 +204,8 @@ def create_app(
     *,
     settings: ServiceSettings | None = None,
     model_loader: ModelLoader | None = None,
+    job_acquirer: Callable[..., Any] | None = None,
+    analysis_runner: Callable[..., dict] | None = None,
 ) -> FastAPI:
     configuration_failure_type = None
     try:
@@ -190,15 +225,27 @@ def create_app(
         runtime.model = None
         runtime.failure_type = None
         logger.info("service_starting", extra={"lifecycle": runtime.lifecycle, "model_name": "Prithvi-EO-2.0-tiny-TL"})
-        started = time.perf_counter()
+        manager = AnalysisJobManager(
+            runtime.settings.data_root,
+            max_pending=runtime.settings.max_pending_jobs,
+            shutdown_timeout_seconds=runtime.settings.job_shutdown_timeout_seconds,
+            acquirer=job_acquirer if job_acquirer is not None else _production_acquirer(runtime.settings.analysis_config_path),
+            analysis_runner=analysis_runner or run_analysis,
+            analysis_config_path=runtime.settings.analysis_config_path,
+        )
+        runtime.job_manager = manager
+        application.state.job_manager = manager
         try:
             if runtime.configuration_failure_type:
                 raise ValueError("invalid_service_configuration")
+            await manager.recover()
+            started = time.perf_counter()
             loader = model_loader or _load_pretrained_model
             logger.info("model_loading_started", extra={"model_name": "Prithvi-EO-2.0-tiny-TL", "device": runtime.settings.device})
             runtime.model = loader(runtime.settings)
             if runtime.model is None:
                 raise RuntimeError("model_loader_returned_none")
+            await manager.start(runtime.model)
             runtime.model_load_seconds = time.perf_counter() - started
             runtime.lifecycle = "ready"
             logger.info(
@@ -218,6 +265,7 @@ def create_app(
         finally:
             runtime.lifecycle = "stopping"
             logger.info("service_stopping", extra={"lifecycle": runtime.lifecycle})
+            await manager.stop()
             runtime.model = None
 
     application = FastAPI(
@@ -237,7 +285,10 @@ def create_app(
     @application.get("/ready", response_model=ReadyResponse, responses={503: {"model": ReadyResponse}})
     def ready(request: Request):
         state: ServiceRuntime = request.app.state.runtime
-        payload = ReadyResponse(status=state.lifecycle, ready=state.lifecycle == "ready")
+        manager = state.job_manager
+        manager_ready = manager is not None and manager.accepting
+        is_ready = state.lifecycle == "ready" and manager_ready
+        payload = ReadyResponse(status=state.lifecycle if is_ready else ("failed" if state.lifecycle == "ready" else state.lifecycle), ready=is_ready)
         if not payload.ready:
             return JSONResponse(status_code=503, content=payload.model_dump())
         return payload
@@ -249,41 +300,48 @@ def create_app(
             raise HTTPException(status_code=503, detail="model_not_ready")
         return _model_metadata(state)
 
-    # Retain the existing synchronous internal route for compatibility. The
-    # process-scoped extractor is injected; model construction never occurs here.
-    @application.post("/internal/v1/analysis", response_model=AnalysisResponse)
-    def analyze(req: AnalysisRequest, request: Request):
+    @application.post("/internal/v1/analyses", response_model=AnalysisJobAccepted, status_code=202)
+    async def submit_analysis(req: AnalysisRequest, request: Request) -> AnalysisJobAccepted:
         state: ServiceRuntime = request.app.state.runtime
-        if state.lifecycle != "ready" or state.model is None or state.settings is None:
-            raise HTTPException(status_code=503, detail="model_not_ready")
-        root = state.settings.data_root
-        data = (root / req.plot_id / "input").resolve()
-        out = (root / req.plot_id / "runs").resolve()
-        if root not in data.parents or root not in out.parents:
-            raise HTTPException(status_code=400, detail="invalid_artifact_location")
+        manager = state.job_manager
+        if state.lifecycle != "ready" or manager is None or not manager.accepting:
+            raise HTTPException(status_code=503, detail="service_unavailable")
         try:
-            acquire(
-                req.geometry,
-                req.plot_id,
-                req.start_date,
-                req.end_date,
-                data,
-                min_parcel_valid_pct=req.min_parcel_valid_pct,
-                min_context_valid_pct=req.min_context_valid_pct,
-                max_acquisitions=req.max_acquisitions,
-            )
-            return run_analysis(
-                data,
-                out,
-                state.settings.analysis_config_path,
-                model=state.model,
-            )
-        except ValueError as exc:
-            # User-input errors are deliberately generic here; internal path or
-            # provider details must not escape through HTTP responses.
+            validate_plot_id(req.plot_id)
+            validate_geometry(req.geometry)
+            validate_date_range(req.start_date, req.end_date)
+            for threshold in (req.min_parcel_valid_pct, req.min_context_valid_pct):
+                if not math.isfinite(threshold) or not 0 < threshold <= 100:
+                    raise ValueError("invalid_quality_threshold")
+            record = await manager.submit(req)
+        except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=422, detail="invalid_analysis_request") from exc
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail="analysis_unavailable") from exc
+        except JobQueueFull as exc:
+            raise HTTPException(status_code=429, detail="analysis_queue_full") from exc
+        except (JobManagerStopping, JobPersistenceError) as exc:
+            raise HTTPException(status_code=503, detail="service_unavailable") from exc
+        return AnalysisJobAccepted(
+            analysis_id=record.analysis_id,
+            technical_status="queued",
+            status_url=f"/internal/v1/analyses/{record.analysis_id}",
+        )
+
+    @application.get("/internal/v1/analyses/{analysis_id}", response_model=AnalysisJobRecord)
+    def get_analysis_status(analysis_id: str, request: Request) -> AnalysisJobRecord:
+        manager: AnalysisJobManager | None = request.app.state.runtime.job_manager
+        record = manager.get(analysis_id) if manager is not None else None
+        if record is None:
+            raise HTTPException(status_code=404, detail="analysis_not_found")
+        return record
+
+    # No in-repository callers use the synchronous route. Retire it so callers
+    # cannot bypass queue admission or execute inference outside the sole worker.
+    @application.post("/internal/v1/analysis", status_code=410)
+    def analyze(request: Request):
+        state: ServiceRuntime = request.app.state.runtime
+        if state.lifecycle != "ready":
+            raise HTTPException(status_code=503, detail="service_unavailable")
+        raise HTTPException(status_code=410, detail="use_internal_v1_analyses")
 
     return application
 

@@ -143,7 +143,7 @@ Example model information:
 }
 ```
 
-Environment configuration is validated before app routes are registered: `PRITHVI_DATA_ROOT` (default `/data`), `PRITHVI_MODEL_CONFIG` (default service config; legacy `PRITHVI_CONFIG` remains supported), `PRITHVI_ANALYSIS_CONFIG` (default service config), `PRITHVI_DEVICE` (default `cpu`; `cuda`/`cuda:N` are accepted), `PRITHVI_CPU_THREADS` (default `2`, range 1–64), `PRITHVI_ENABLE_DOCS` (default `false`, accepts only `true` or `false`) and `PRITHVI_LOG_LEVEL` (default `INFO`; `DEBUG`, `INFO`, `WARNING`, `ERROR` and `CRITICAL` are accepted). Invalid settings keep the app importable with docs disabled and cause startup readiness to report failure. The analysis config and scientific parameters are loaded without altering thresholds. No package was added to production requirements; HTTPX and pytest are isolated in `requirements-test.txt`.
+Environment configuration is validated before app routes are registered: `PRITHVI_DATA_ROOT` (default `/data`), `PRITHVI_MODEL_CONFIG` (default service config; legacy `PRITHVI_CONFIG` remains supported), `PRITHVI_ANALYSIS_CONFIG` (default service config), `PRITHVI_DEVICE` (default `cpu`; `cuda`/`cuda:N` are accepted), `PRITHVI_CPU_THREADS` (default `2`, range 1–64), `PRITHVI_ENABLE_DOCS` (default `false`, accepts only `true` or `false`), `PRITHVI_LOG_LEVEL` (default `INFO`; `DEBUG`, `INFO`, `WARNING`, `ERROR` and `CRITICAL` are accepted), `PRITHVI_MAX_PENDING_JOBS` (default `3`, range 1–100) and `PRITHVI_JOB_SHUTDOWN_TIMEOUT_SECONDS` (default `5`, range 0.1–60). Invalid settings keep the app importable with docs disabled and cause startup readiness to report failure. The analysis config and scientific parameters are loaded without altering thresholds. No package was added to production requirements; HTTPX and pytest are isolated in `requirements-test.txt`.
 
 Offline service and comparison tests are run from the service directory:
 
@@ -178,3 +178,78 @@ docker run --rm -p 127.0.0.1:8090:8090 -v "${service}:/app:ro" -v "qatra-prithvi
 Then query `/health`, `/ready`, `/v1/model/info`, `/docs`, `/redoc` and `/openapi.json` on `http://127.0.0.1:8090`. With documentation disabled, the last three paths return 404.
 
 Model metadata describes an experimental context analysis. A 480 m patch summarizes surrounding landscape, not a parcel diagnosis; it is not a validated indicator of irrigation demand, water stress, or causal crop condition.
+
+## Phase 1C.2 asynchronous analysis jobs
+
+`POST /internal/v1/analyses` accepts the existing `AnalysisRequest` fields and validates the plot ID, WGS84 geometry, date order, coverage thresholds and acquisition limit before queue admission. It returns `202 Accepted`; `GET /internal/v1/analyses/{analysis_id}` returns the technical job state. No progress percentage is reported. The supported stages reflect actual boundaries: `queued`, `acquiring`, `analyzing`, then a terminal stage. Technical `completed` is separate from the scientific report status (`complete`, `partial` or `unavailable`).
+
+Example submission body:
+
+```json
+{
+  "plot_id": "MA-001",
+  "geometry": {"type": "Polygon", "coordinates": [[[-5.98, 34.27], [-5.975, 34.27], [-5.975, 34.275], [-5.98, 34.275], [-5.98, 34.27]]]},
+  "start_date": "2026-10-01",
+  "end_date": "2026-12-19",
+  "min_parcel_valid_pct": 90,
+  "min_context_valid_pct": 90,
+  "max_acquisitions": 20
+}
+```
+
+Submission response:
+
+```json
+{
+  "analysis_id": "59ad5e2f-313d-46a8-a686-785521ff6ac0",
+  "technical_status": "queued",
+  "status_url": "/internal/v1/analyses/59ad5e2f-313d-46a8-a686-785521ff6ac0"
+}
+```
+
+Status response (abbreviated):
+
+```json
+{
+  "analysis_id": "59ad5e2f-313d-46a8-a686-785521ff6ac0",
+  "plot_id": "MA-001",
+  "technical_status": "completed",
+  "current_stage": "completed",
+  "created_at": "2026-12-19T10:00:00Z",
+  "started_at": "2026-12-19T10:00:01Z",
+  "finished_at": "2026-12-19T10:00:05Z",
+  "execution_duration_seconds": 4.0,
+  "safe_error_code": null,
+  "scientific_report_status": "partial",
+  "missing_data_reasons": [],
+  "provider_search_truncated": false,
+  "acquisition_selection_truncated": false
+}
+```
+
+One in-process worker executes acquisition and analysis serially, reusing the lifespan-loaded model. Blocking Earth Engine, raster and PyTorch functions run in a worker thread, leaving the ASGI event loop available for health and status requests. The pending queue is bounded by `PRITHVI_MAX_PENDING_JOBS` (default `3`, allowed 1–100); active work is not counted as pending. A full pending queue returns HTTP 429. Invalid requests return 422; unknown/malformed IDs return 404; submissions while model/service is unavailable or stopping return 503.
+
+Jobs are stored under `PRITHVI_DATA_ROOT/analyses/<server-generated-UUID>/` with atomic `job.json` state and isolated `input/` and `output/` folders. Clients cannot supply filesystem paths. On restart, persisted queued or running jobs are marked `interrupted` with `service_restarted`; completed and failed records remain readable, and interrupted jobs are never automatically rerun. `PRITHVI_JOB_SHUTDOWN_TIMEOUT_SECONDS` defaults to 5 seconds (validated range 0.1–60). Shutdown stops admission, marks pending jobs interrupted and waits up to that interval. Python cannot forcibly terminate a blocked Earth Engine or PyTorch thread; an active operation may continue in its thread after being marked interrupted until the operation returns. This initial version does not provide report/artifact download endpoints.
+
+The repository has no callers of legacy `POST /internal/v1/analysis`; it is retired with HTTP 410 and directs clients to the queued endpoint. This prevents a synchronous inference path from bypassing the queue's single-worker limit. Clients should migrate to submit-and-poll before Phase 1C.3.
+
+Job lifecycle tests use injected fake acquisition and pipeline functions and do not access Earth Engine or pretrained weights. From the service directory, run:
+
+```powershell
+python -m pytest -q -p no:cacheprovider --basetemp="$env:TEMP\prithvi-pytest" tests
+```
+
+For the existing Docker test image, from the repository root:
+
+```powershell
+$service = (Resolve-Path .\services\prithvi).Path
+docker run --rm -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" --entrypoint python qatra-prithvi-api-test:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
+```
+
+### Phase 1C.2 reliability guarantees
+
+Job-state changes are serialized per analysis ID. A candidate state is atomically written before it becomes visible to status requests; terminal states (`completed`, `failed`, `interrupted`) cannot be replaced. State writes retry transient failures up to three attempts. Persistent storage failure disables queue admission and makes readiness return HTTP 503. The worker also disables readiness if it exits unexpectedly. Exception details are not returned or logged.
+
+Shutdown persists interruption before allowing late acquisition or inference results to be considered. After a thread returns, output from an interrupted job is removed from its UUID-scoped output directory. Python threads cannot be forcibly cancelled: a blocked provider or inference call can continue consuming resources after the graceful wait expires, although its result is not published as successful. A process crash during an atomic write may leave the last durable nonterminal state; startup recovery marks queued/running records interrupted and never reruns them.
+
+The production job adapter loads the configured analysis JSON and passes that configuration, with validated request-level parcel/context coverage and acquisition-count overrides, to `prepare_hls_dataset()`. `run_analysis()` receives the same configured analysis file. The legacy `acquire()` entry point remains available to existing callers. Provider-search or acquisition-selection truncation is copied into job status and, if the analysis runner reports complete, the generated report is updated to `partial` with the corresponding reasons before the job is marked completed.
