@@ -31,7 +31,7 @@ print(grid.crs, grid.ee_crs_transform, grid.grid_id)
 
 `build_spatial_grid(geojson, resolution_m=30, width=224, height=224, patch_size=16)` returns a deterministic `SpatialGrid`: projected CRS, Rasterio affine and Earth Engine `crsTransform`, projected bounds, WGS84 context polygon, dimensions, resolution, projected/geographic centroid, projected plot and context areas, patch dimensions/resolution, and deterministic geometry/grid hashes. It follows the prototype convention: context centered on the geographic plot centroid projected to UTM, with a north-up 224×224 grid, 30 m pixels and 6720 m square extent. The helper rejects a plot that does not fit. Acquisitions can reuse the returned grid across all dates. Dynamic HLS search/download is not part of Phase 1B.1.
 
-Shapely and pyproj are declared by the service. The test image's runtime availability was not independently checked in this task; import them to verify before running the offline suite. No Earth Engine authentication or model weights are needed by spatial tests.
+Shapely and pyproj are declared API dependencies and were included in the validated API/scientific dependency checks. No Earth Engine authentication or model weights are needed by the pure spatial tests.
 
 ## Phase 1B.2 HLS discovery (metadata and quality only)
 
@@ -316,6 +316,8 @@ Prithvi is an experimental internal service on port `8090`. It joins the default
 
 ## Phase 1C.4 Docker build and Compose operation
 
+The final Phase 1C.5.8 validation summary and detailed measured results are in [docs/VALIDATION_REPORT.md](docs/VALIDATION_REPORT.md). It records the baked-image test run, two real HTTP analyses, raster reproducibility comparison, HTTP/persistence checks, resource measurements, and remaining risks.
+
 ### Dependency and image layers
 
 The production dependency ownership is explicit: `requirements-model.txt` owns the CPU scientific stack (PyTorch, Torchvision, TerraTorch, NumPy, SciPy, Rasterio, Hugging Face Hub, timm, Lightning, Matplotlib and Pillow); `requirements.txt` owns FastAPI, Uvicorn, Pydantic, Earth Engine, requests, Shapely and pyproj; `requirements-test.txt` owns only HTTPX and pytest. `cpu-constraints.txt` constrains later pip resolution to `torch==2.16.0+cpu` and `torchvision==0.29.2+cpu`. Each layer runs `pip check`. The model build also imports the scientific stack, checks the measured versions, and asserts `torch.version.cuda is None` and CUDA unavailable without loading weights. No `transformers` dependency is added.
@@ -410,12 +412,28 @@ The test suite uses injected fake extractors and does not load pretrained weight
 
 ### Runtime persistence check and remaining limits
 
-The Prithvi container was force-recreated successfully and its container ID changed. A test marker in `/data` survived recreation, the model reloaded in Hugging Face offline mode, and backend-to-Prithvi communication remained functional. Model load time was 0.859 seconds initially and 0.476 seconds after recreation. All six existing running Qatra containers retained their original IDs.
+The Prithvi container was force-recreated successfully and its container ID changed. A test marker in `/data` survived recreation, the model reloaded, and backend-to-Prithvi communication remained functional. The effective `HF_HUB_OFFLINE` value during this persistence test was `0`; strict offline reload was not established by this check. Model load time was approximately 3.164 seconds after recreation. Seven other Docker container identities were preserved (7/7).
+
+### Separate strict offline backbone loading test
+
+A separate test successfully loaded the pretrained backbone from the existing Hugging Face cache using `qatra-prithvi-api:latest`, `--network none`, and `qatra-prithvi-cache:/root/.cache/huggingface:ro`. It set `HF_HUB_OFFLINE=1`, `OMP_NUM_THREADS=2`, `MKL_NUM_THREADS=2`, and `torch.set_num_threads(2)`, then loaded `prithvi_eo_v2_tiny_tl` with `pretrained=True` and evaluation mode. Output:
+
+```text
+Model loaded successfully
+Parameters: 5634050
+Device: cpu
+Load time: 0.649
+OFFLINE MODEL LOADING: PASS
+```
+
+Loading pretrained weights from this existing cache did not require Hugging Face connectivity. This experiment tested backbone loading only; it did not test the complete FastAPI lifecycle offline, change the running Compose service configuration, or test HLS acquisition offline. Dynamic NASA HLS acquisition still requires Google Earth Engine connectivity. The 0.649 second load time is a single measurement, not a performance guarantee.
 
 - The clean `Dockerfile.model` build (PATH B) remains unverified. PATH A does not establish full clean-build reproducibility.
 - Host free disk space decreased from 17.09 GB to 14.27 GB during the validated work.
-- Peak memory during real inference remains unmeasured.
-- Real Earth Engine acquisition through the HTTP job API is pending Phase 1C.5.
-- Persistence of real completed HTTP jobs across container recreation remains to be tested.
+- Peak memory was measured as a cumulative container-lifetime value; an isolated per-job peak is not available.
+- Persistence of the two real completed HTTP jobs was verified across container recreation.
+- Real acquisition through the HTTP job API was exercised, but broader Earth Engine and scene/date validation remains future work.
 - Backend authentication and ownership enforcement remain pending Phase 2.
 - Scientific maturity remains experimental.
+
+Future work remains outside this phase: Phase 2 adds authenticated backend integration and plot-level authorization; Phase 3 covers frontend/cartographic visualization; Phase 4 covers XAI and Ask AI integration; Phase 5 covers scientific and agronomic validation. Visualization ideas include parcel boundaries, a scale bar, north arrow, explicit NoData legend, consistent RGB stretching, and interactive patch inspection. Classical NDVI/NDMI processing remains unchanged.
