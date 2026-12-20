@@ -1,7 +1,11 @@
 from functools import lru_cache
+import ipaddress
+import math
 from pathlib import Path
+import re
+from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -46,6 +50,68 @@ class Settings(BaseSettings):
     whatsapp_app_secret: str = ""
     notification_channel: str = "web"
     speech_backend: str = "webspeech"
+
+    # Experimental Prithvi integration is opt-in and does not affect startup.
+    prithvi_enabled: bool = False
+    prithvi_base_url: str = "http://prithvi:8090"
+    prithvi_connect_timeout_seconds: float = Field(default=3.0, gt=0, le=60)
+    prithvi_read_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    prithvi_write_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    prithvi_pool_timeout_seconds: float = Field(default=3.0, gt=0, le=60)
+    prithvi_artifact_read_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    prithvi_max_report_bytes: int = Field(default=33_554_432, ge=1, le=33_554_432)
+    prithvi_max_artifact_bytes: int = Field(default=67_108_864, ge=1, le=134_217_728)
+
+    @field_validator(
+        "prithvi_connect_timeout_seconds", "prithvi_read_timeout_seconds",
+        "prithvi_write_timeout_seconds", "prithvi_pool_timeout_seconds",
+        "prithvi_artifact_read_timeout_seconds",
+    )
+    @classmethod
+    def finite_prithvi_timeouts(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("Prithvi timeout must be finite")
+        return value
+
+    @field_validator("prithvi_max_report_bytes", "prithvi_max_artifact_bytes", mode="before")
+    @classmethod
+    def integer_prithvi_byte_limits(cls, value):
+        if isinstance(value, bool) or isinstance(value, float):
+            raise ValueError("Prithvi byte limits must be positive integers")
+        return value
+
+    @field_validator("prithvi_base_url")
+    @classmethod
+    def validate_prithvi_base_url(cls, value: str) -> str:
+        normalized = value.strip().rstrip("/")
+        try:
+            parsed = urlsplit(normalized)
+            hostname = parsed.hostname
+            # Accessing .port also validates malformed/out-of-range port values.
+            parsed.port
+        except ValueError as exc:
+            raise ValueError("PRITHVI_BASE_URL must be a valid HTTP(S) URL") from exc
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or "?" in normalized
+            or "#" in normalized
+            or parsed.path not in {"", "/"}
+        ):
+            raise ValueError("PRITHVI_BASE_URL must be an HTTP(S) origin without credentials, path, query, or fragment")
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            if len(hostname) > 253 or not re.fullmatch(
+                r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*",
+                hostname,
+            ):
+                raise ValueError("PRITHVI_BASE_URL must contain a valid hostname")
+        return normalized
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -1,11 +1,20 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from prometheus_fastapi_instrumentator import Instrumentator
 
 from app.api.v1 import api_router
 from app.core.config import settings
+from app.services.prithvi_client import manage_prithvi_client
 
-app = FastAPI(title="Qatra API", version=settings.engine_version)
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    async with manage_prithvi_client(application, settings):
+        yield
+
+app = FastAPI(title="Qatra API", version=settings.engine_version, lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,

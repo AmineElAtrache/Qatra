@@ -318,6 +318,8 @@ Prithvi is an experimental internal service on port `8090`. It joins the default
 
 The final Phase 1C.5.8 validation summary and detailed measured results are in [docs/VALIDATION_REPORT.md](docs/VALIDATION_REPORT.md). It records the baked-image test run, two real HTTP analyses, raster reproducibility comparison, HTTP/persistence checks, resource measurements, and remaining risks.
 
+The internal Qatra backend client, its feature gate, lifecycle, independent test results, artifact streaming contract, and remaining Phase 2 integration work are documented in [docs/BACKEND_INTEGRATION.md](docs/BACKEND_INTEGRATION.md). This backend integration report is separate from the scientific validation report.
+
 ### Dependency and image layers
 
 The production dependency ownership is explicit: `requirements-model.txt` owns the CPU scientific stack (PyTorch, Torchvision, TerraTorch, NumPy, SciPy, Rasterio, Hugging Face Hub, timm, Lightning, Matplotlib and Pillow); `requirements.txt` owns FastAPI, Uvicorn, Pydantic, Earth Engine, requests, Shapely and pyproj; `requirements-test.txt` owns only HTTPX and pytest. `cpu-constraints.txt` constrains later pip resolution to `torch==2.16.0+cpu` and `torchvision==0.29.2+cpu`. Each layer runs `pip check`. The model build also imports the scientific stack, checks the measured versions, and asserts `torch.version.cuda is None` and CUDA unavailable without loading weights. No `transformers` dependency is added.
