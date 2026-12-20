@@ -93,7 +93,7 @@ $service = (Resolve-Path .\services\prithvi).Path
 @'
 import pytest
 raise SystemExit(pytest.main(["-q", "--basetemp=/tmp/prithvi-pytest", "/app/tests"]))
-'@ | docker run --rm -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" --entrypoint python qatra-prithvi-test:latest -
+'@ | docker run --rm --network none -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface:ro" -e HF_HUB_OFFLINE=1 --entrypoint python qatra-prithvi-api-test:latest -
 ```
 
 The comparator can be run against mounted reference and current output directories:
@@ -101,7 +101,7 @@ The comparator can be run against mounted reference and current output directori
 ```powershell
 $reference = 'C:\Users\siham\ENIAD\s9\qatra\model\results_agri_001_full'
 $current = 'C:\Users\siham\ENIAD\s9\qatra\model\results_integration_regression'
-docker run --rm -i -v "${service}:/app:ro" -v "${reference}:/reference:ro" -v "${current}:/current:ro" --entrypoint python qatra-prithvi-test:latest /app/tests/compare_regression.py /reference /current
+docker run --rm --network none -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface:ro" -v "${reference}:/reference:ro" -v "${current}:/current:ro" -e HF_HUB_OFFLINE=1 --entrypoint python qatra-prithvi-api-test:latest /app/tests/compare_regression.py /reference /current
 ```
 
 ### Limitations and follow-up
@@ -114,7 +114,7 @@ docker run --rm -i -v "${service}:/app:ro" -v "${reference}:/reference:ro" -v "$
 
 ## Phase 1C.1 service foundation
 
-The FastAPI process uses a lifespan manager to load one pretrained `Prithvi-EO-2.0-tiny-TL` feature extractor during startup. The existing `run_analysis(..., model=...)` injection path receives that same extractor for the retained synchronous internal route; it does not construct another neural model per request. Startup failure leaves the process live for health checks while readiness reports `failed` and the analysis/model-info routes remain unavailable. Shutdown moves the service to `stopping` and releases its model reference. The `qatra.prithvi` namespace emits JSON structured lifecycle events, model name, device, load duration and safe failure type directly to stderr; it does not reconfigure root or Uvicorn loggers.
+The FastAPI process uses a lifespan manager to load one pretrained `Prithvi-EO-2.0-tiny-TL` feature extractor during startup. The asynchronous job worker reuses that extractor; it does not construct another neural model per request. Startup failure leaves the process live for health checks while readiness reports `failed` and analysis/model-info routes remain unavailable. Shutdown moves the service to `stopping` and releases its model reference. The `qatra.prithvi` namespace emits JSON structured lifecycle events, model name, device, load duration and safe failure type directly to stderr; it does not reconfigure root or Uvicorn loggers.
 
 Endpoints:
 
@@ -145,13 +145,13 @@ Example model information:
 
 Environment configuration is validated before app routes are registered: `PRITHVI_DATA_ROOT` (default `/data`), `PRITHVI_MODEL_CONFIG` (default service config; legacy `PRITHVI_CONFIG` remains supported), `PRITHVI_ANALYSIS_CONFIG` (default service config), `PRITHVI_DEVICE` (default `cpu`; `cuda`/`cuda:N` are accepted), `PRITHVI_CPU_THREADS` (default `2`, range 1–64), `PRITHVI_ENABLE_DOCS` (default `false`, accepts only `true` or `false`), `PRITHVI_LOG_LEVEL` (default `INFO`; `DEBUG`, `INFO`, `WARNING`, `ERROR` and `CRITICAL` are accepted), `PRITHVI_MAX_PENDING_JOBS` (default `3`, range 1–100) and `PRITHVI_JOB_SHUTDOWN_TIMEOUT_SECONDS` (default `5`, range 0.1–60). Invalid settings keep the app importable with docs disabled and cause startup readiness to report failure. The analysis config and scientific parameters are loaded without altering thresholds. No package was added to production requirements; HTTPX and pytest are isolated in `requirements-test.txt`.
 
-Offline service and comparison tests are run from the service directory:
+Historical local Python validation command (not the current container validation path):
 
 ```powershell
 python -m pytest -q --basetemp=/tmp/prithvi-pytest tests
 ```
 
-The validated runtime image versions were FastAPI 0.115.6, Uvicorn 0.34.0, Pydantic 2.10.4, PyTorch 2.16.0+cpu, Rasterio 1.4.4 and Earth Engine 1.7.53. The test layer pins HTTPX 0.28.1 and pytest 9.2.0. Reproduce the image construction from the repository root (these commands are documented only; image builds are not part of Phase 1C.1 follow-up):
+Historical image validation used `qatra-prithvi-api:latest`; the current test workflow uses `qatra-prithvi-api-test:latest`. Verified runtime versions are listed in the Phase 1C.4 section below. The historical build commands were:
 
 ```powershell
 $service = (Resolve-Path .\services\prithvi).Path
@@ -161,7 +161,7 @@ docker build -t qatra-prithvi-api-test:latest -f Dockerfile.test .
 Pop-Location
 ```
 
-Run the offline suite in the validated `qatra-prithvi-api:latest` image; tests use injected fake extractors, so this does not load/download weights or access Earth Engine. The corrected model cache mount is `/root/.cache/huggingface`:
+Historical offline test invocation in the API image (superseded by the dedicated test-image command below):
 
 ```powershell
 $service = (Resolve-Path .\services\prithvi).Path
@@ -229,9 +229,9 @@ Status response (abbreviated):
 
 One in-process worker executes acquisition and analysis serially, reusing the lifespan-loaded model. Blocking Earth Engine, raster and PyTorch functions run in a worker thread, leaving the ASGI event loop available for health and status requests. The pending queue is bounded by `PRITHVI_MAX_PENDING_JOBS` (default `3`, allowed 1–100); active work is not counted as pending. A full pending queue returns HTTP 429. Invalid requests return 422; unknown/malformed IDs return 404; submissions while model/service is unavailable or stopping return 503.
 
-Jobs are stored under `PRITHVI_DATA_ROOT/analyses/<server-generated-UUID>/` with atomic `job.json` state and isolated `input/` and `output/` folders. Clients cannot supply filesystem paths. On restart, persisted queued or running jobs are marked `interrupted` with `service_restarted`; completed and failed records remain readable, and interrupted jobs are never automatically rerun. `PRITHVI_JOB_SHUTDOWN_TIMEOUT_SECONDS` defaults to 5 seconds (validated range 0.1–60). Shutdown stops admission, marks pending jobs interrupted and waits up to that interval. Python cannot forcibly terminate a blocked Earth Engine or PyTorch thread; an active operation may continue in its thread after being marked interrupted until the operation returns. This initial version does not provide report/artifact download endpoints.
+Jobs are stored under `PRITHVI_DATA_ROOT/analyses/<server-generated-UUID>/` with atomic `job.json` state and isolated `input/` and `output/` folders. Clients cannot supply filesystem paths. On restart, persisted queued or running jobs are marked `interrupted` with `service_restarted`; completed and failed records remain readable, and interrupted jobs are never automatically rerun. `PRITHVI_JOB_SHUTDOWN_TIMEOUT_SECONDS` defaults to 5 seconds (validated range 0.1–60). Shutdown stops admission, marks pending jobs interrupted and waits up to that interval. Python cannot forcibly terminate a blocked Earth Engine or PyTorch thread; an active operation may continue in its thread after being marked interrupted until the operation returns. Phase 1C.3 provides report and allowlisted artifact retrieval for completed jobs.
 
-The repository has no callers of legacy `POST /internal/v1/analysis`; it is retired with HTTP 410 and directs clients to the queued endpoint. This prevents a synchronous inference path from bypassing the queue's single-worker limit. Clients should migrate to submit-and-poll before Phase 1C.3.
+The legacy `POST /internal/v1/analysis` route is retired and returns HTTP 410; current jobs use the asynchronous submit-and-poll endpoint.
 
 Job lifecycle tests use injected fake acquisition and pipeline functions and do not access Earth Engine or pretrained weights. From the service directory, run:
 
@@ -239,11 +239,11 @@ Job lifecycle tests use injected fake acquisition and pipeline functions and do 
 python -m pytest -q -p no:cacheprovider --basetemp="$env:TEMP\prithvi-pytest" tests
 ```
 
-For the validated `qatra-prithvi-api:latest` image, from the repository root:
+For the dedicated test image, from the repository root (mount only tests; application code is from the image):
 
 ```powershell
-$service = (Resolve-Path .\services\prithvi).Path
-docker run --rm -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" --entrypoint python qatra-prithvi-api:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
+$tests = (Resolve-Path .\services\prithvi\tests).Path
+docker run --rm --network none -i -v "${tests}:/app/tests:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface:ro" -e HF_HUB_OFFLINE=1 -e PYTHONPATH=/app --entrypoint python qatra-prithvi-api-test:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
 ```
 
 ### Phase 1C.2 reliability guarantees
@@ -304,9 +304,118 @@ Some HTTP clients canonicalize literal dot segments before sending a request. Fo
 
 Report/artifact access is read-only and does not rerun inference. Large files are streamed. Physical cancellation of a blocked Earth Engine/PyTorch worker thread is not guaranteed; interrupted jobs remain unpublished and late output is removed when the thread returns.
 
-Offline validation for Phase 1C.3 (from the repository root, using the existing test image; no image build is required):
+Historical Phase 1C.3 offline validation command (superseded by the current tests-only mount below):
 
 ```powershell
 $service = (Resolve-Path .\services\prithvi).Path
-docker run --rm --network none -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface" --entrypoint python qatra-prithvi-api:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
+docker run --rm --network none -i -v "${service}:/app:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface:ro" -e HF_HUB_OFFLINE=1 -e PYTHONPATH=/app --entrypoint python qatra-prithvi-api-test:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
 ```
+# Optional Qatra Compose service (Phase 1C.4)
+
+Prithvi is an experimental internal service on port `8090`. It joins the default network created by the existing Qatra Compose project, so Qatra containers can address it as `http://prithvi:8090`. It has no host port and no dependency from `api`, `web`, or `worker`. Enable it only with the `prithvi` profile. Existing Postgres and Redis definitions and volumes are untouched. The service has no authentication; the Qatra backend must enforce authorization before any Phase 2 integration.
+
+## Phase 1C.4 Docker build and Compose operation
+
+### Dependency and image layers
+
+The production dependency ownership is explicit: `requirements-model.txt` owns the CPU scientific stack (PyTorch, Torchvision, TerraTorch, NumPy, SciPy, Rasterio, Hugging Face Hub, timm, Lightning, Matplotlib and Pillow); `requirements.txt` owns FastAPI, Uvicorn, Pydantic, Earth Engine, requests, Shapely and pyproj; `requirements-test.txt` owns only HTTPX and pytest. `cpu-constraints.txt` constrains later pip resolution to `torch==2.16.0+cpu` and `torchvision==0.29.2+cpu`. Each layer runs `pip check`. The model build also imports the scientific stack, checks the measured versions, and asserts `torch.version.cuda is None` and CUDA unavailable without loading weights. No `transformers` dependency is added.
+
+Direct dependency pins do not make these images fully reproducible: transitive packages remain unlocked, Debian packages can change, and base image tags are mutable. Stronger reproducibility would require a complete transitive lock with hashes and immutable base-image digests (and pinned OS repository snapshots).
+
+### PATH A: reuse the existing model image
+
+This low-disk compatibility path was validated manually. `qatra-prithvi:latest` reported Python 3.11.18 on Debian 13.8 Trixie; all 11 expected scientific dependency versions matched, PyTorch and Torchvision were CPU-only, and `pip check` passed. The existing image was tagged as `qatra-prithvi-model:latest`; tagging reused its image layers.
+
+```powershell
+docker image inspect qatra-prithvi:latest --format '{{.Id}} {{.Os}}/{{.Architecture}}'
+if ($LASTEXITCODE -ne 0) { throw 'Existing model image inspection failed; do not tag it.' }
+docker run --rm --entrypoint python qatra-prithvi:latest -c "import importlib.metadata as m, sys, torch, torchvision; expected={'torch':'2.16.0+cpu','torchvision':'0.29.2+cpu','terratorch':'1.2.11','numpy':'2.4.6','scipy':'1.17.1','rasterio':'1.4.4','huggingface-hub':'2.8.0','timm':'1.0.32','lightning':'2.6.6','matplotlib':'3.11.2','pillow':'13.0.0'}; actual={k:m.version(k) for k in expected}; print(actual); assert sys.version_info[:2]==(3,11) and actual==expected and torch.version.cuda is None and not torch.cuda.is_available()"
+if ($LASTEXITCODE -ne 0) { throw 'Scientific runtime mismatch; do not tag the model image.' }
+docker run --rm --entrypoint python qatra-prithvi:latest -m pip check
+if ($LASTEXITCODE -ne 0) { throw 'pip check failed; do not tag the model image.' }
+docker run --rm --entrypoint sh qatra-prithvi:latest -c "dpkg-query -W libgomp1 libgl1 libglib2.0-0t64 git"
+if ($LASTEXITCODE -ne 0) { throw 'Required Debian runtime package missing; do not tag the model image.' }
+docker tag qatra-prithvi:latest qatra-prithvi-model:latest
+```
+
+Tagging adds another name for the same image layers; it does not duplicate them. Before replacing the previously validated API tag, preserve it separately:
+
+```powershell
+docker tag qatra-prithvi-api:latest qatra-prithvi-api:phase-1c3-validated
+```
+
+The API image build completed in 104.4 seconds (exit code 0), and the dedicated test image build completed in 10.5 seconds (exit code 0). All 18 checked API/scientific dependency versions matched. Application source and configuration are baked into the API image. Before replacing the validated API tag, it was preserved as `qatra-prithvi-api:phase-1c3-validated`.
+
+The validated build commands, from the repository root, were:
+
+```powershell
+$service = (Resolve-Path .\services\prithvi).Path
+Push-Location $service
+docker build -t qatra-prithvi-api:latest -f Dockerfile .
+docker build -t qatra-prithvi-api-test:latest -f Dockerfile.test .
+Pop-Location
+```
+
+The offline regression suite passed: 156 passed, zero failures, 40 existing affine `PendingDeprecationWarning`s, 25.32 seconds, exit code 0. Networking was disabled; only the tests directory was mounted from the host, and application code was loaded from the built test image. PATH A validates API/test layering against the reused local model image. It does not validate clean `Dockerfile.model` reproducibility.
+
+### PATH B: clean model-layer build
+
+The complete clean build procedure is to build `Dockerfile.model`, then the API image, then the test image. Defer this path until the host has sufficient free disk for the large scientific dependencies and intermediate image layers. Do not remove existing images, model caches, analysis data, or database volumes to make room. From the repository root:
+
+```powershell
+$service = (Resolve-Path .\services\prithvi).Path
+Push-Location $service
+docker build -t qatra-prithvi-model:latest -f Dockerfile.model .
+docker build -t qatra-prithvi-api:latest -f Dockerfile .
+docker build -t qatra-prithvi-api-test:latest -f Dockerfile.test .
+Pop-Location
+```
+
+### Compose configuration and targeted startup
+
+Use all four existing Compose files and preserve the local project name/network. `docker-compose.local.yml` defines `qatra-satellite-week5`, which attaches to `qatra-satellite-week5_default`. Validate merged Compose configuration without exposing interpolated values using:
+
+```powershell
+$compose = @("-f", "docker-compose.yml", "-f", "docker-compose.local.yml", "-f", "docker-compose.gee.yml", "-f", "docker-compose.prithvi.yml")
+docker compose @compose config --quiet
+```
+
+Merged configuration validation passed. Prithvi remains disabled by default and starts only with the optional `prithvi` profile. Runtime validation confirmed the container became healthy; `/health`, `/ready`, and `/v1/model/info` each returned HTTP 200 and were reachable from the Qatra backend at internal DNS hostname `prithvi`, URL `http://prithvi:8090`. No host port was published. Earth Engine credentials were mounted read-only, and persistent data and model-cache volumes were mounted. The container had a 4 GiB memory limit and 4 CPU limit; the measured idle snapshot was 644.4 MiB and 0.12% CPU.
+
+After explicitly building the API image, start only Prithvi; this does not build or recreate Qatra services:
+
+```powershell
+docker compose @compose --profile prithvi up -d --no-build --no-deps prithvi
+docker compose @compose ps prithvi
+docker compose @compose logs -f prithvi
+docker compose @compose exec prithvi python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/health').read().decode()); print(urllib.request.urlopen('http://127.0.0.1:8090/ready').read().decode())"
+docker compose @compose stop prithvi
+docker compose @compose start prithvi
+```
+
+Compose declares existing external volumes `qatra-prithvi-data` and `qatra-prithvi-cache` by exact names. `/data` stores analyses and `/root/.cache/huggingface` stores model weights. Do not remove or migrate either volume. Set `GEE_PROJECT_ID=qatra-satellite-research`; the read-only credential mount defaults to `./backend/artifacts/earthengine` and can be configured with `GEE_EARTHENGINE_CREDENTIALS_DIR`. Missing credentials cause acquisition failure when requested, but do not trigger interactive startup authentication. `/ready` makes no Earth Engine requests.
+
+`HF_HUB_OFFLINE=0` allows first startup to initialize an empty cache online. Set `HF_HUB_OFFLINE=1` only after model weights are cached. Swagger/OpenAPI remain disabled by default. The service has no host port; a separate local override may bind `127.0.0.1:8090:8090` for debugging.
+
+The initial resource defaults are 4 CPUs and 4 GiB (`PRITHVI_CPUS`, `PRITHVI_MEMORY_LIMIT`), configurable to host capacity. The 4 GiB memory setting is not a validated maximum inference requirement. `PRITHVI_CPU_THREADS=2`, `PRITHVI_MAX_PENDING_JOBS=3`, and `PRITHVI_JOB_SHUTDOWN_TIMEOUT_SECONDS=5` match the application defaults. Compose allows 75 seconds for shutdown. Restart policy `unless-stopped` restarts after host/daemon recovery; nonterminal jobs become interrupted and are not automatically retried. Avoid `down -v`.
+
+For the current offline test procedure, use the dedicated test image, `--network none`, the existing cache mounted read-only, only the tests directory mounted read-only, offline Hugging Face mode, `PYTHONPATH=/app`, and disabled pytest cache. Application code comes from the built image:
+
+```powershell
+$tests = (Resolve-Path .\services\prithvi\tests).Path
+docker run --rm --network none -i -v "${tests}:/app/tests:ro" -v "qatra-prithvi-cache:/root/.cache/huggingface:ro" -e HF_HUB_OFFLINE=1 -e PYTHONPATH=/app --entrypoint python qatra-prithvi-api-test:latest -m pytest -q -p no:cacheprovider --basetemp=/tmp/prithvi-pytest /app/tests
+```
+
+The test suite uses injected fake extractors and does not load pretrained weights or access Earth Engine. Historical validation commands earlier in this README record prior results; use the current image build and test procedures in this section for subsequent checks.
+
+### Runtime persistence check and remaining limits
+
+The Prithvi container was force-recreated successfully and its container ID changed. A test marker in `/data` survived recreation, the model reloaded in Hugging Face offline mode, and backend-to-Prithvi communication remained functional. Model load time was 0.859 seconds initially and 0.476 seconds after recreation. All six existing running Qatra containers retained their original IDs.
+
+- The clean `Dockerfile.model` build (PATH B) remains unverified. PATH A does not establish full clean-build reproducibility.
+- Host free disk space decreased from 17.09 GB to 14.27 GB during the validated work.
+- Peak memory during real inference remains unmeasured.
+- Real Earth Engine acquisition through the HTTP job API is pending Phase 1C.5.
+- Persistence of real completed HTTP jobs across container recreation remains to be tested.
+- Backend authentication and ownership enforcement remain pending Phase 2.
+- Scientific maturity remains experimental.

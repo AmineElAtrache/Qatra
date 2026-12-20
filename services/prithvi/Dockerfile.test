@@ -1,3 +1,5 @@
 FROM qatra-prithvi-api:latest
 COPY requirements-test.txt /tmp/requirements-test.txt
-RUN python -m pip install --no-cache-dir -r /tmp/requirements-test.txt
+COPY cpu-constraints.txt /tmp/cpu-constraints.txt
+RUN python -m pip install --no-cache-dir -c /tmp/cpu-constraints.txt -r /tmp/requirements-test.txt \
+    && python -m pip check

@@ -1,0 +1,12 @@
+FROM python:3.11-slim-trixie
+WORKDIR /opt/prithvi
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 libgl1 libglib2.0-0t64 git \
+    && rm -rf /var/lib/apt/lists/*
+COPY requirements-model.txt cpu-constraints.txt ./
+# Resolve the +cpu wheels from the official CPU index; use PyPI for the rest.
+# Constraints prevent later pip layers from replacing either CPU distribution.
+RUN python -m pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu \
+      -c cpu-constraints.txt -r requirements-model.txt \
+    && python -m pip check \
+    && python -c "import importlib.metadata as m, sys, torch, torchvision, terratorch, numpy, scipy, rasterio, huggingface_hub, timm, lightning, matplotlib, PIL; expected={'torch':'2.16.0+cpu','torchvision':'0.29.2+cpu','terratorch':'1.2.11','numpy':'2.4.6','scipy':'1.17.1','rasterio':'1.4.4','huggingface-hub':'2.8.0','timm':'1.0.32','lightning':'2.6.6','matplotlib':'3.11.2','pillow':'13.0.0'}; actual={k:m.version(k) for k in expected}; assert sys.version_info[:2]==(3,11), sys.version; assert actual==expected, (actual,expected); assert torch.version.cuda is None, torch.version.cuda; assert not torch.cuda.is_available(); print('verified CPU model runtime', actual)"
