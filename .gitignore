@@ -50,6 +50,7 @@ cover/
 .env.*
 !.env.example
 docker-compose.gee.yml
+!docker-compose.gee.yml
 
 # Virtual Environments
 .venv/
@@ -118,3 +119,18 @@ features-plan-team.md
 /docker-backups/
 *.dump
 *.tar
+*.tar.gz
+*.sql.gz
+*.backup
+*.sqlite
+*.sqlite3
+
+# Local credentials and model-weight exports
+*.pem
+*.p12
+*.pfx
+*.key
+*.safetensors
+*.pth
+*.pt
+*.ckpt
