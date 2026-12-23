@@ -24,6 +24,7 @@ import {
   analyzeSatellite,
   ApiError,
   checkPlotSuitability,
+  createSatelliteExplanation,
   getSatelliteOverlay,
   listPlots,
   createPrithviAnalysis, getPrithviAnalysis, getPrithviReport, listPrithviAnalyses,
@@ -119,6 +120,42 @@ const FARMER_MAP_NAMES: Record<string, string> = {
   ndvi_anomaly_zscore: "Écart de végétation (NDVI)",
   ndmi_anomaly_zscore: "Écart d’humidité de surface (NDMI)",
 };
+type SatelliteLanguage = "fr" | "ar" | "en";
+const SATELLITE_LANGUAGES: Record<SatelliteLanguage, {
+  label: string;
+  heading: string;
+  observed: string;
+  why: string;
+  actions: string;
+  limits: string;
+  unavailable: string;
+  retry: string;
+  ask: string;
+  generated: string;
+  fallback: string;
+}> = {
+  fr: {
+    label: "Français", heading: "Comprendre mes résultats", observed: "Qu’a observé Qatra ?",
+    why: "Pourquoi cette zone est-elle signalée ?", actions: "Que puis-je vérifier ?",
+    limits: "Ce que les images ne permettent pas de savoir",
+    unavailable: "L’explication détaillée est temporairement indisponible.",
+    retry: "Réessayer l’explication", ask: "Poser une question à Ask Qatra",
+    generated: "Explication Gemini", fallback: "Explication de secours",
+  },
+  ar: {
+    label: "العربية", heading: "فهم نتائج حقلي", observed: "ماذا رصدت قطرة؟",
+    why: "لماذا تم التنبيه إلى هذه المنطقة؟", actions: "ما الذي يمكنني التحقق منه؟",
+    limits: "ما الذي لا توضحه الصور؟", unavailable: "التفسير المفصل غير متاح مؤقتاً.",
+    retry: "إعادة المحاولة", ask: "اسأل قطرة", generated: "تفسير Gemini", fallback: "تفسير احتياطي",
+  },
+  en: {
+    label: "English", heading: "Understand my results", observed: "What did Qatra observe?",
+    why: "Why was this area flagged?", actions: "What can I check?",
+    limits: "What the images cannot tell us", unavailable: "The detailed explanation is temporarily unavailable.",
+    retry: "Retry explanation", ask: "Ask Qatra a question",
+    generated: "Gemini explanation", fallback: "Fallback explanation",
+  },
+};
 const TECHNICAL_ARTIFACTS: Record<string, { label: string; group: "json" | "maps" | "visuals" | "xai" }> = {
   advanced_satellite_analysis: { label: "Visualisation scientifique à neuf panneaux", group: "visuals" },
   change_map: { label: "Carte des changements Prithvi", group: "maps" },
@@ -180,6 +217,16 @@ function SatelliteWorkspace({ session }: { session: Session }) {
   const [selected, setSelected] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [language, setLanguage] = useState<SatelliteLanguage>("fr");
+  const [languageReady, setLanguageReady] = useState(false);
+  useEffect(() => {
+    const stored = window.localStorage.getItem("qatra.satellite.language");
+    if (stored === "fr" || stored === "ar" || stored === "en") setLanguage(stored);
+    setLanguageReady(true);
+  }, []);
+  useEffect(() => {
+    window.localStorage.setItem("qatra.satellite.language", language);
+  }, [language]);
   useEffect(() => {
     let active = true;
     const request =
@@ -244,6 +291,18 @@ function SatelliteWorkspace({ session }: { session: Session }) {
             </select>
           </label>
         )}
+        <label className="satellite-plot-select">
+          Langue
+          <select
+            value={language}
+            onChange={(event) => setLanguage(event.target.value as SatelliteLanguage)}
+            aria-label="Langue de l’explication"
+          >
+            {Object.entries(SATELLITE_LANGUAGES).map(([code, value]) => (
+              <option key={code} value={code}>{value.label}</option>
+            ))}
+          </select>
+        </label>
       </header>
       {error && (
         <div className="notice error" role="alert">
@@ -261,6 +320,8 @@ function SatelliteWorkspace({ session }: { session: Session }) {
           key={plot.public_id + JSON.stringify(plot.geojson)}
           plot={plot}
           session={session}
+          language={language}
+          languageReady={languageReady}
         />
       ) : (
         !error && (
@@ -288,9 +349,13 @@ function SatelliteWorkspace({ session }: { session: Session }) {
 function Analysis({
   plot,
   session,
+  language,
+  languageReady,
 }: {
   plot: Plot | AdvisorPlot;
   session: Session;
+  language: SatelliteLanguage;
+  languageReady: boolean;
 }) {
   const { signOut } = useSession();
   const [start, setStart] = useState(() =>
@@ -638,7 +703,10 @@ function Analysis({
                   className="satellite-layer-button"
                   key={item.key}
                   aria-pressed={layer === item.key}
-                  onClick={() => setLayer(item.key)}
+                  onClick={() => {
+                    setLayer(item.key);
+                    setPrithviLayer(null);
+                  }}
                 >
                   <item.icon size={21} />
                   <strong>{item.name}</strong>
@@ -732,7 +800,7 @@ function Analysis({
           </section>
         </aside>
       </div>
-      <PrithviPanel key={`prithvi-${plot.public_id}`} token={session.token} plotId={plot.public_id} onRasterLayer={setPrithviLayer} launchRequest={launchRequest} onActiveJob={setPrithviPending} onHistoryLoaded={markPrithviHistoryLoaded} onExtendPeriod={() => { choosePeriod("custom"); const endDate = new Date(); setStart(dateValue(new Date(endDate.getTime() - 364 * 86400000))); setEnd(dateValue(endDate)); }} />
+      <PrithviPanel key={`prithvi-${plot.public_id}`} token={session.token} plotId={plot.public_id} language={language} languageReady={languageReady} onRasterLayer={setPrithviLayer} launchRequest={launchRequest} onActiveJob={setPrithviPending} onHistoryLoaded={markPrithviHistoryLoaded} onExtendPeriod={() => { choosePeriod("custom"); const endDate = new Date(); setStart(dateValue(new Date(endDate.getTime() - 364 * 86400000))); setEnd(dateValue(endDate)); }} />
       {!report && !busy && (
         <div className="satellite-start">
           <Satellite size={25} />
@@ -857,7 +925,8 @@ function Analysis({
   );
 }
 
-function PrithviPanel({ token, plotId, onRasterLayer, launchRequest, onActiveJob, onHistoryLoaded, onExtendPeriod }: { token: string; plotId: string; onRasterLayer: (layer: { url: string; bounds: [[number, number], [number, number]]; observedAt: string; artifactId: string } | null) => void; launchRequest: { id: number; start_date: string; end_date: string; confirm_uncertain_suitability: boolean } | null; onActiveJob: (active: boolean) => void; onHistoryLoaded: () => void; onExtendPeriod: () => void }) {
+function PrithviPanel({ token, plotId, language, languageReady, onRasterLayer, launchRequest, onActiveJob, onHistoryLoaded, onExtendPeriod }: { token: string; plotId: string; language: SatelliteLanguage; languageReady: boolean; onRasterLayer: (layer: { url: string; bounds: [[number, number], [number, number]]; observedAt: string; artifactId: string } | null) => void; launchRequest: { id: number; start_date: string; end_date: string; confirm_uncertain_suitability: boolean } | null; onActiveJob: (active: boolean) => void; onHistoryLoaded: () => void; onExtendPeriod: () => void }) {
+  const { signOut } = useSession();
   const [history, setHistory] = useState<import("@/lib/api").PrithviHistory | null>(null);
   const [job, setJob] = useState<import("@/lib/api").PrithviJob | null>(null);
   const [report, setReport] = useState<import("@/lib/api").PrithviReport | null>(null);
@@ -874,6 +943,9 @@ function PrithviPanel({ token, plotId, onRasterLayer, launchRequest, onActiveJob
   const [error, setError] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [pollError, setPollError] = useState(false);
+  const [explanation, setExplanation] = useState<Awaited<ReturnType<typeof createSatelliteExplanation>> | null>(null);
+  const [explanationBusy, setExplanationBusy] = useState(false);
+  const [explanationError, setExplanationError] = useState(false);
   const submittedLaunch = useRef(0);
   const historySelection = useRef(0);
   const rasterRequest = useRef(0);
@@ -932,6 +1004,23 @@ function PrithviPanel({ token, plotId, onRasterLayer, launchRequest, onActiveJob
     }
     return () => { live = false; };
   }, [job?.analysis_id, job?.technical_status, job?.scientific_status, token, plotId, onRasterLayer]);
+  useEffect(() => {
+    let active = true;
+    setExplanation(null);
+    setExplanationError(false);
+    if (!languageReady || !report?.analysis_id || !job?.analysis_id
+      || report.analysis_id !== job.analysis_id) return;
+    setExplanationBusy(true);
+    createSatelliteExplanation(token, plotId, job.analysis_id, language)
+      .then((value) => { if (active) setExplanation(value); })
+      .catch((failure) => {
+        if (!active) return;
+        if (failure instanceof ApiError && failure.status === 401) signOut();
+        setExplanationError(true);
+      })
+      .finally(() => { if (active) setExplanationBusy(false); });
+    return () => { active = false; };
+  }, [report?.analysis_id, job?.analysis_id, language, languageReady, token, plotId, signOut]);
   const refreshHistory = useCallback(async (nextPage = page) => {
     setHistory(await listPrithviAnalyses(token, plotId, nextPage));
     setPage(nextPage);
@@ -957,6 +1046,19 @@ function PrithviPanel({ token, plotId, onRasterLayer, launchRequest, onActiveJob
     } catch (e) {
       if (requestId === rasterRequest.current) setError(e instanceof Error ? e.message : "Couche cartographique indisponible");
     } finally { if (requestId === rasterRequest.current) setRasterBusy(false); }
+  }
+  async function retryExplanation() {
+    if (!job || !report || explanationBusy) return;
+    setExplanationBusy(true);
+    setExplanationError(false);
+    try {
+      setExplanation(await createSatelliteExplanation(token, plotId, job.analysis_id, language, true));
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) signOut();
+      setExplanationError(true);
+    } finally {
+      setExplanationBusy(false);
+    }
   }
   const submit = useCallback(async (request: NonNullable<typeof launchRequest>) => {
     setBusy(true); setError(""); onActiveJob(true);
@@ -1014,9 +1116,28 @@ function PrithviPanel({ token, plotId, onRasterLayer, launchRequest, onActiveJob
     {job && <p>{new Date(job.created_at).toLocaleString("fr")} · dur\u00e9e {job.execution_duration_seconds == null ? "indisponible" : `${job.execution_duration_seconds.toFixed(1)} s`} · {job.geometry_staleness === "stale" ? "Le contour a chang\u00e9 depuis cette analyse" : "Contour enregistr\u00e9"}</p>}
     {job && ["unknown", "not_transmitted"].includes(job.submission_status) && <button className="btn" onClick={async () => { try { setJob(await reconcilePrithviAnalysis(token, plotId, job.analysis_id)); } catch (e) { setError(e instanceof Error ? e.message : "Réconciliation impossible"); } }}>Réconcilier explicitement</button>}
     {report && <FarmerPrithviReport report={report} spectralXai={spectralXai} stale={job?.geometry_staleness === "stale"} truncated={Boolean(job?.acquisition_selection_truncated)} onExtendPeriod={onExtendPeriod} />}
-    {job?.technical_status === "completed" && job.scientific_status !== "unavailable" && <button className="btn btn-primary" type="button" disabled={pdfBusy} onClick={async () => { setPdfBusy(true); setError(""); try { await downloadAuthenticatedArtifact(token, `/plots/${encodeURIComponent(plotId)}/prithvi-analyses/${encodeURIComponent(job.analysis_id)}/report/pdf`, `Qatra_Rapport_${plotId}_${new Date().toISOString().slice(0, 10)}.pdf`, "application/pdf"); } catch { setError("Le rapport n’a pas pu être téléchargé. Veuillez réessayer."); } finally { setPdfBusy(false); } }}>{pdfBusy ? <LoaderCircle size={16} className="spin" /> : <ArrowDownToLine size={16} />}{pdfBusy ? "Préparation du rapport…" : "Télécharger mon rapport PDF"}</button>}
+    {report && <section className="panel" aria-labelledby="satellite-explanation-title" dir={language === "ar" ? "rtl" : "ltr"} style={{ marginTop: 16 }}>
+      <div className="satellite-section-heading">
+        <h2 id="satellite-explanation-title">{SATELLITE_LANGUAGES[language].heading}</h2>
+        {explanation && <span className="small muted">{explanation.content.mode === "gemini" ? SATELLITE_LANGUAGES[language].generated : SATELLITE_LANGUAGES[language].fallback}</span>}
+      </div>
+      {explanationBusy && <p className="notice" role="status"><LoaderCircle size={16} className="spin" />{language === "fr" ? "Préparation de votre explication…" : language === "ar" ? "جارٍ إعداد التفسير…" : "Preparing your explanation…"}</p>}
+      {explanationError && <p className="notice" role="status">{SATELLITE_LANGUAGES[language].unavailable}</p>}
+      {explanation && <div>
+        <h3>{SATELLITE_LANGUAGES[language].observed}</h3>
+        <p>{explanation.content.observed}</p>
+        {explanation.content.flag_reason && <><h3>{SATELLITE_LANGUAGES[language].why}</h3><p>{explanation.content.flag_reason}</p></>}
+        <h3>{SATELLITE_LANGUAGES[language].actions}</h3>
+        <ul>{explanation.content.actions.map((action, index) => <li key={`${index}-${action}`}>{action}</li>)}</ul>
+        <h3>{SATELLITE_LANGUAGES[language].limits}</h3>
+        <p>{explanation.content.limitations}</p>
+      </div>}
+      {(explanationError || explanation?.content.retryable) && <button className="btn" type="button" disabled={explanationBusy} onClick={() => void retryExplanation()}>{explanationBusy ? <LoaderCircle size={16} className="spin" /> : <ScanLine size={16} />}{SATELLITE_LANGUAGES[language].retry}</button>}
+      <Link className="btn" href={`/ask?plot=${encodeURIComponent(plotId)}&language=${language}`} style={{ marginInlineStart: 8 }}>{SATELLITE_LANGUAGES[language].ask}</Link>
+    </section>}
     {report && <details className="satellite-expert-section">
       <summary>D&#233;tails scientifiques</summary>
+      {job?.technical_status === "completed" && job.scientific_status !== "unavailable" && <button className="btn" type="button" disabled={pdfBusy} onClick={async () => { setPdfBusy(true); setError(""); try { await downloadAuthenticatedArtifact(token, `/plots/${encodeURIComponent(plotId)}/prithvi-analyses/${encodeURIComponent(job.analysis_id)}/report/pdf`, `Qatra_Rapport_${plotId}_${new Date().toISOString().slice(0, 10)}.pdf`, "application/pdf"); } catch { setError("Le rapport n’a pas pu être téléchargé. Veuillez réessayer."); } finally { setPdfBusy(false); } }}>{pdfBusy ? <LoaderCircle size={16} className="spin" /> : <ArrowDownToLine size={16} />}{pdfBusy ? "Préparation du rapport…" : "Télécharger le rapport PDF technique"}</button>}
       <p>Cette vue pr&#233;sente les r&#233;sultats enregistr&#233;s de cette analyse. Les panneaux ne remplacent pas la carte g&#233;ographique.</p>
       <h3>Visualisation scientifique &#224; neuf panneaux</h3>
       {advancedVisualization ? <figure className="satellite-scientific-figure">
@@ -1060,11 +1181,11 @@ function FarmerPrithviReport({ report, spectralXai, stale, truncated, onExtendPe
     <h3>Ce que montrent les observations</h3>
     <p>{farmerAnalysisSummary(report)}{stale ? " Le contour a chang\u00e9 depuis le lancement; ces r\u00e9sultats d\u00e9crivent l\u2019ancien contour." : ""}</p>
     <p>P&#233;riode demand&#233;e : {report.requested_start_date || "?"} au {report.requested_end_date || "?"}. Photos satellites r&#233;ellement utilis&#233;es : {report.acquisition_dates?.length || 0}, du {report.acquisition_dates?.[0] || "inconnue"} au {report.acquisition_dates?.at(-1) || "inconnue"}. {truncated ? "La s&#233;lection a &#233;t&#233; limit&#233;e; certaines dates peuvent manquer." : ""}</p>
-    <p>Qualit&#233; des donn&#233;es : {report.anomaly_detection?.valid_patch_pct == null ? "insuffisante ou indisponible" : `${Math.round(report.anomaly_detection.valid_patch_pct)} % des zones analysables ont une couverture suffisante`}. La r&#233;solution native est d?environ 480 m : les alertes d&#233;crivent le contexte et ne localisent pas un probl&#232;me pr&#233;cis dans la parcelle.</p>
+    <p>Qualit&#233; des donn&#233;es : {report.anomaly_detection?.valid_patch_pct == null ? "insuffisante ou indisponible" : `${Math.round(report.anomaly_detection.valid_patch_pct)} % des zones analysables ont une couverture suffisante`}. La r&#233;solution native est d’environ 480 m : les alertes d&#233;crivent le contexte et ne localisent pas un probl&#232;me pr&#233;cis dans la parcelle.</p>
     {location?.accounting_complete && (intersects || contextOnly || unresolved) && <p>{intersects} zone(s) inhabituelle(s) recouvrent une partie du contour, {contextOnly} se trouvent uniquement autour et {unresolved} ne peuvent pas &#234;tre localis&#233;es. Chaque zone couvre environ 480 m et peut inclure plusieurs parcelles; un recouvrement ne constitue pas un diagnostic pr&#233;cis de votre champ.</p>}
-    {location && !location.accounting_complete && <p>La position de certaines zones inhabituelles n?est pas disponible. Le total d&#233;tect&#233; reste {location.total_anomalies ?? "indisponible"}; les emplacements manquants ne sont pas compt&#233;s comme z&#233;ro.</p>}
+    {location && !location.accounting_complete && <p>La position de certaines zones inhabituelles n’est pas disponible. Le total d&#233;tect&#233; reste {location.total_anomalies ?? "indisponible"}; les emplacements manquants ne sont pas compt&#233;s comme z&#233;ro.</p>}
     {insufficientHistory && <div className="notice"><span>Il faut au moins 8 observations historiques valides pour rechercher les anomalies. La p&#233;riode choisie n?en fournit pas assez; les seuils de qualit&#233; restent inchang&#233;s.</span><button className="btn btn-sm" type="button" onClick={onExtendPeriod}>Proposer une p&#233;riode plus longue</button></div>}
-    {report.anomaly_detection?.anomalous_patches > 0 && !report.artifact_urls?.prithvi_anomaly_mask && <p className="notice">La carte des anomalies n?est pas disponible. Son absence ne signifie pas qu?aucun changement inhabituel n&#8217;a &#233;t&#233; d&#233;tect&#233;.</p>}
+    {report.anomaly_detection?.anomalous_patches > 0 && !report.artifact_urls?.prithvi_anomaly_mask && <p className="notice">La carte des anomalies n’est pas disponible. Son absence ne signifie pas qu’aucun changement inhabituel n’a été détecté.</p>}
     {(report.missing_data_reasons || []).length > 0 && <p className="notice">Certaines informations manquent : {report.missing_data_reasons.join(", ")}.</p>}
   </div>;
 }

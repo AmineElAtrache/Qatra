@@ -14,6 +14,31 @@ export const listPrithviAnalyses = (token: string, plot: string, page = 1) => ca
 export const getPrithviAnalysis = (token: string, plot: string, id: string) => call<PrithviJob>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(id)}`, {}, token);
 export const reconcilePrithviAnalysis = (token: string, plot: string, id: string) => call<PrithviJob>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(id)}/reconcile`, { method: "POST" }, token);
 export const getPrithviReport = (token: string, plot: string, id: string) => call<PrithviReport>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(id)}/report`, {}, token);
+export type SatelliteExplanation = {
+  analysis_id: string;
+  language: "fr" | "ar" | "en";
+  content: {
+    observed: string;
+    flag_reason: string;
+    actions: string[];
+    limitations: string;
+    mode: "gemini" | "template";
+    retryable: boolean;
+  };
+  model: string;
+  cached: boolean;
+};
+export const createSatelliteExplanation = (
+  token: string,
+  plot: string,
+  id: string,
+  language: SatelliteExplanation["language"],
+  retry = false,
+) => call<SatelliteExplanation>(
+  `/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(id)}/explanation`,
+  { method: "POST", body: JSON.stringify({ language, retry }) },
+  token,
+);
 export const getPrithviArtifacts = (token: string, plot: string, id: string) => call<{ artifacts: { artifact_id: string; display_name: string; artifact_type: string; media_type: string; retrieval_url: string }[] }>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(id)}/artifacts`, {}, token);
 export const getPrithviArtifactJson = (token: string, plot: string, analysisId: string, artifactId: string) => call<Record<string, any>>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(analysisId)}/artifacts/${encodeURIComponent(artifactId)}`, {}, token);
 export async function getPrithviRasterPreview(token: string, plot: string, analysisId: string, artifactId: string): Promise<{ url: string; bounds: [[number, number], [number, number]]; observedAt: string }> {

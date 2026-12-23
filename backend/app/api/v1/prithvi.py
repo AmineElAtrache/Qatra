@@ -6,17 +6,20 @@ import json
 import re
 from datetime import date, datetime
 from copy import deepcopy
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from app.api.deps import get_current_farmer
 from app.core.config import settings
-from app.core.database import SessionLocal
-from app.domain.models import Farmer, Plot
+from app.core.database import SessionLocal, get_db
+from app.domain.models import Farmer, Plot, SatelliteExplanation
 from app.core.geo import parse_plot_geom
 from app.services.land_suitability import assess_plot_suitability, require_suitable_for_analysis
 from app.services.prithvi_client import (
@@ -38,6 +41,12 @@ from app.services.prithvi_submission import (
 )
 from app.services.prithvi_pdf import generate_farmer_prithvi_pdf
 from app.services.prithvi_geography import enrich_report_anomaly_locations
+from app.services.satellite_explanation import (
+    PROMPT_VERSION,
+    evidence_from_report,
+    generate_explanation,
+    report_fingerprint,
+)
 
 router = APIRouter()
 _UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
@@ -97,6 +106,19 @@ class PrithviHistoryOut(BaseModel):
     page_size: int
     total: int
     total_pages: int
+
+
+class SatelliteExplanationIn(BaseModel):
+    language: Literal["fr", "ar", "en"] = "fr"
+    retry: bool = False
+
+
+class SatelliteExplanationOut(BaseModel):
+    analysis_id: UUID
+    language: Literal["fr", "ar", "en"]
+    content: dict[str, Any]
+    model: str
+    cached: bool
 
 
 class PrithviArtifactOut(BaseModel):
@@ -375,6 +397,107 @@ async def report(public_id: str, analysis_id: str, request: Request,
     except PrithviClientError as exc:
         raise HTTPException(502 if isinstance(exc, PrithviInvalidResponse) else 503,
                             "upstream_invalid_response" if isinstance(exc, PrithviInvalidResponse) else "prithvi_unavailable") from exc
+
+
+@router.post(
+    "/{public_id}/prithvi-analyses/{analysis_id}/explanation",
+    response_model=SatelliteExplanationOut,
+)
+async def satellite_explanation(
+    public_id: str,
+    analysis_id: str,
+    body: SatelliteExplanationIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: Farmer = Depends(get_current_farmer),
+) -> SatelliteExplanationOut:
+    client = _enabled(request)
+    local_id = _uuid(analysis_id)
+    try:
+        view = await asyncio.to_thread(_view, public_id, int(user.id), local_id)
+        row = view.analysis
+        if row.technical_status != "completed":
+            raise HTTPException(409, "report_not_ready")
+        if row.scientific_status == "unavailable" or not row.report_generated:
+            raise HTTPException(404, "scientific_result_unavailable")
+
+        report = await client.report(UUID(str(row.remote_analysis_id)))
+        report_payload = report.model_dump(mode="json", by_alias=True)
+        report_payload = enrich_report_anomaly_locations(
+            report_payload, deepcopy(row.geometry_snapshot)
+        )
+        evidence = evidence_from_report(report_payload)
+        report_hash = report_fingerprint(evidence)
+        query = db.query(SatelliteExplanation).filter_by(
+            analysis_id=local_id,
+            language=body.language,
+            report_hash=report_hash,
+            prompt_version=PROMPT_VERSION,
+        )
+        cached = None if body.retry else query.first()
+        if cached is not None:
+            return SatelliteExplanationOut(
+                analysis_id=local_id,
+                language=body.language,
+                content={**cached.content, "mode": "gemini", "retryable": False},
+                model=cached.model,
+                cached=True,
+            )
+
+        db.rollback()
+        content = await generate_explanation(evidence, body.language)
+        if content["mode"] != "gemini":
+            return SatelliteExplanationOut(
+                analysis_id=local_id,
+                language=body.language,
+                content=content,
+                model=settings.gemini_model,
+                cached=False,
+            )
+
+        cached = SatelliteExplanation(
+            analysis_id=local_id,
+            language=body.language,
+            report_hash=report_hash,
+            prompt_version=PROMPT_VERSION,
+            content={key: content[key] for key in ("observed", "flag_reason", "actions", "limitations")},
+            model=settings.gemini_model,
+        )
+        db.add(cached)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            cached = query.first()
+            if cached is None:
+                raise
+            return SatelliteExplanationOut(
+                analysis_id=local_id,
+                language=body.language,
+                content={**cached.content, "mode": "gemini", "retryable": False},
+                model=cached.model,
+                cached=True,
+            )
+        db.refresh(cached)
+        return SatelliteExplanationOut(
+            analysis_id=local_id,
+            language=body.language,
+            content=content,
+            model=settings.gemini_model,
+            cached=False,
+        )
+    except PrithviPlotNotAccessible as exc:
+        _raise(exc)
+    except PrithviReportNotAvailable:
+        raise HTTPException(409, "report_not_ready") from None
+    except PrithviNotReady:
+        raise HTTPException(409, "report_not_ready") from None
+    except PrithviClientError as exc:
+        raise HTTPException(
+            502 if isinstance(exc, PrithviInvalidResponse) else 503,
+            "upstream_invalid_response" if isinstance(exc, PrithviInvalidResponse)
+            else "prithvi_unavailable",
+        ) from exc
 
 
 @router.get("/{public_id}/prithvi-analyses/{analysis_id}/report/pdf")

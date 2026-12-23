@@ -15,10 +15,12 @@ Checkboxes represent remaining work, not completed features.
 - The routine dose is a simplified daily ETc-minus-rain estimate; it does not
   use measured soil state or recorded applied irrigation. Daily m³ is derived
   from the displayed dose and plot area, not metered water use.
-- Satellite observations, analysis workspace and authenticated map layers.
-  Live availability depends on credentials, project permissions and image quality.
-- Ask Qatra currently uses deterministic grounded multilingual answers. Ollama
-  configuration exists, but Qwen generation and BM25 integration are remaining work.
+- Satellite observations, analysis workspace, authenticated map layers and
+  optional per-analysis explanations in French, Arabic or English. Live
+  availability depends on credentials, project permissions and image quality.
+- Ask Qatra uses Gemini by default when its private API key is configured;
+  deterministic grounded answers remain the fallback. Qwen generation and
+  BM25 integration are remaining work.
 - In-app notifications and optional, demo-account-only Telegram delivery are
   wired; activation requires local Bot API credentials. Full multi-user
   messaging and server-generated voice notes are not final-release commitments.
@@ -210,7 +212,7 @@ Five people build it, at the same level. Module M352, Advanced AI Engineering.
 | --- | --- | --- |
 | Mapping | Leaflet + OpenStreetMap | Free. Map display and plot boundary drawing. Replaces Mapbox. |
 | Satellite imagery | Sentinel-1 / Sentinel-2 via Copernicus Data Space | Free under conditions. Google Earth Engine remains an option for eligible non-commercial research. |
-| Conversational API | Gemini, Grok, or local Ollama (`LLM_config` in `.env`) | Handles conversation and drafts irrigation explanations. Qatra fills in saved measurements locally and falls back to templates when needed. |
+| Conversational API | Gemini by default (`LLM_config=gemini`) | Requires the private `API_KEY_gemini`; Qatra retains deterministic grounded fallback answers. |
 | Speech | Piper or Web Speech API | Free locally. Test voice quality before choosing for Darija. |
 | Notifications | Built-in web notifications, or a Telegram Bot | Free alternative to WhatsApp Cloud API, which can incur costs. |
 | Web | Next.js, TypeScript, Leaflet | One site for the phone and the laptop. |

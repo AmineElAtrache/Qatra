@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     land_suitability_combined_incompatible_pct: float = Field(default=80, gt=60, le=100)
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.2"
-    llm_config: str = Field(default="local", validation_alias="LLM_config")
+    llm_config: str = Field(default="gemini", validation_alias="LLM_config")
     grok_api: str = ""
     grok_model: str = "grok-3-mini"
     api_key_gemini: str = Field(default="", validation_alias="API_KEY_gemini")

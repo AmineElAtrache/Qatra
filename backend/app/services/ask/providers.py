@@ -30,6 +30,60 @@ def _model_request_semaphore() -> asyncio.Semaphore:
     return semaphore
 
 
+async def gemini_json(
+    system_prompt: str, user_prompt: str, response_schema: dict,
+) -> dict | None:
+    """Request bounded, schema-constrained Gemini JSON or use deterministic fallback."""
+    provider = "gemini"
+    if not settings.api_key_gemini:
+        telemetry.reject("configuration")
+        logger.warning("Gemini is selected but API_KEY_gemini is not configured")
+        return None
+
+    model = settings.gemini_model.strip().removeprefix("models/")
+    body = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "generationConfig": {
+            "temperature": 0.2,
+            "maxOutputTokens": 700,
+            "responseMimeType": "application/json",
+            "responseSchema": response_schema,
+        },
+    }
+    url = f"{_GEMINI_API_URL}/{model}:generateContent"
+    try:
+        async with asyncio.timeout(_MODEL_REQUEST_TIMEOUT_SECONDS):
+            async with _model_request_semaphore():
+                async with httpx.AsyncClient(timeout=12.0) as client:
+                    result = await _request_draft(
+                        client, provider, url,
+                        {"x-goog-api-key": settings.api_key_gemini}, body,
+                    )
+        telemetry.usage(provider, result)
+        candidate = result["candidates"][0]
+        if candidate.get("finishReason", "STOP") != "STOP":
+            telemetry.reject("incomplete")
+            return None
+        parts = candidate["content"]["parts"]
+        text = "".join(
+            part["text"] for part in parts
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
+    except httpx.HTTPStatusError as exc:
+        telemetry.reject(f"http_{exc.response.status_code}")
+        logger.warning("Gemini structured request returned HTTP %s", exc.response.status_code)
+    except (httpx.HTTPError, TimeoutError) as exc:
+        telemetry.reject("timeout" if isinstance(exc, (httpx.TimeoutException, TimeoutError)) else "network")
+        logger.warning("Gemini structured request failed: %s", type(exc).__name__)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        telemetry.reject("invalid_response")
+        logger.warning("Gemini structured response was invalid: %s", type(exc).__name__)
+    return None
+
+
 async def _request_draft(
     client: httpx.AsyncClient, provider: str, url: str, headers: dict, body: dict,
 ) -> dict:

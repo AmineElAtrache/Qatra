@@ -59,7 +59,12 @@ function Chat({ session }: { session: Session }) {
       .then((list) => {
         const live = withoutDemoPlot(list);
         setPlots(live);
-        const requested = new URLSearchParams(window.location.search).get("plot");
+        const params = new URLSearchParams(window.location.search);
+        const requested = params.get("plot");
+        const requestedLanguage = params.get("language");
+        if (requestedLanguage && ["en", "fr", "ar", "darija"].includes(requestedLanguage)) {
+          setLanguage(requestedLanguage as AskLanguage);
+        }
         setPlotId(cur => live.find(p => p.public_id === (cur || requested))?.public_id ?? live[0]?.public_id ?? "");
       })
       .catch((e) => (e instanceof ApiError && e.status === 401 ? signOut() : setError(e.message)));
