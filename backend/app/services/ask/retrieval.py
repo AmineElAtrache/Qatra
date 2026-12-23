@@ -36,9 +36,11 @@ class Passage:
     title: str
     section: str
     text: str
+    url: str | None = None
 
     def source(self):
-        return {"id": self.id, "title": f"Qatra · local summary · {self.title}", "section": self.section}
+        return {"id": self.id, "title": f"Qatra · local summary · {self.title}", "section": self.section,
+                "url": self.url}
 
 
 @lru_cache(maxsize=4)
@@ -48,6 +50,7 @@ def _index(files):
     for path, relative, _, _ in files:
         content = path.read_text(encoding="utf-8")
         title = content.split("\n", 1)[0].lstrip("# ").strip()
+        link = re.search(r"^https://www\.fao\.org/[\w./-]+$", content, re.M) if relative.startswith("fao/") else None
         sections = re.split(r"^## +(.+)$", content, flags=re.M)
         for heading, body in zip(sections[1::2], sections[2::2]):
             slug = re.sub(r"\W+", "-", heading.casefold()).strip("-")
@@ -55,7 +58,7 @@ def _index(files):
                 chunk = body.strip()[offset:offset + 800]
                 key = f"{relative}#{slug}" + (f"-{offset}" if offset else "")
                 counts = Counter(_tokens(heading + " " + chunk))
-                rows.append((Passage(key, title, heading, chunk), counts))
+                rows.append((Passage(key, title, heading, chunk, link[0] if link else None), counts))
                 frequency.update(counts.keys())
     average = sum(c.total() for _, c in rows) / max(1, len(rows))
     return rows, frequency, average

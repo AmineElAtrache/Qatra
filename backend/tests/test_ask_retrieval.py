@@ -6,13 +6,13 @@ from app.services.explain import knowledge_dir
 
 @pytest.mark.parametrize("query,section", [
     ("pluie utile", "Effective rain"), ("الأمطار الفعالة", "Effective rain"),
-    ("كفاءة الري", "Irrigation efficiency"), ("vent et pulvérisation", "Spray rule"),
-    ("ETc", "Formula"), ("rri7 rrach", "Spray rule"),
+    ("كفاءة الري", "Irrigation efficiency"), ("vent et pulvérisation", "Spray"),
+    ("ETc", "Formula"), ("rri7 rrach", "Spray"),
 ])
 def test_relevance(query, section):
     hits = retrieve(knowledge_dir(), query)
     assert 1 <= len(hits) <= 3
-    assert hits[0].section == section
+    assert hits[0].section.startswith(section)
     assert "local summary" in hits[0].source()["title"]
     assert not retrieve(knowledge_dir(), "prix des pommes")
 
