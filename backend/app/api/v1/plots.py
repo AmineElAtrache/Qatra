@@ -1,4 +1,5 @@
 import json
+import asyncio
 from datetime import date
 from typing import Any, Literal
 from uuid import uuid4
@@ -16,6 +17,7 @@ from app.domain.models import Farmer, Plot, Recommendation
 from app.services.explain import refresh_snapshot_analysis
 from app.services.satellite_service import InvalidGeoJSON, find_overlay_path, validate_polygon
 from app.services import satellite_service
+from app.services.land_suitability import assess_plot_suitability, require_suitable_for_analysis
 
 router = APIRouter()
 
@@ -52,6 +54,12 @@ class PlotCreate(BaseModel):
     last_irrigation_on: date | None = None
     coordinates: list[list[list[float]]] | None = None
     geojson: dict[str, Any] | None = None
+    confirm_uncertain_suitability: bool = False
+
+
+class SuitabilityCheckIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    geojson: dict[str, Any]
 
 
 class PlotOut(BaseModel):
@@ -78,15 +86,17 @@ class PlotUpdate(BaseModel):
     last_irrigation_on: date | None = None
     coordinates: list[list[list[float]]] | None = None
     geojson: dict[str, Any] | None = None
+    confirm_uncertain_suitability: bool = False
 
     @model_validator(mode="after")
     def validate_changes(self):
-        if not self.model_fields_set:
+        changed = self.model_fields_set - {"confirm_uncertain_suitability"}
+        if not changed:
             raise ValueError("At least one field is required")
-        for key in self.model_fields_set - {"last_irrigation_on"}:
+        for key in changed - {"last_irrigation_on"}:
             if getattr(self, key) is None:
                 raise ValueError(f"{key} cannot be null")
-        if {"geojson", "coordinates"} <= self.model_fields_set:
+        if {"geojson", "coordinates"} <= changed:
             raise ValueError("Supply either geojson or coordinates")
         return self
 
@@ -100,6 +110,7 @@ class SatelliteAnalysisRequest(BaseModel):
     max_acquisitions: int = Field(default=50, ge=2, le=100)
     include_spatial_difference: bool = False
     generate_overlays: bool = False
+    confirm_uncertain_suitability: bool = False
 
     @model_validator(mode="after")
     def validate_window(self):
@@ -150,6 +161,7 @@ def update_plot(
     if plot is None:
         raise HTTPException(status_code=404, detail="Plot not found")
     changes = body.model_dump(exclude_unset=True)
+    changes.pop("confirm_uncertain_suitability", None)
     geometry_changed = False
     if "geojson" in changes or "coordinates" in changes:
         try:
@@ -161,8 +173,14 @@ def update_plot(
             raise HTTPException(status_code=422, detail="A valid plot polygon is required") from exc
         geometry = geojson_to_text(feature)
         if geometry != plot.geom:
+            suitability = assess_plot_suitability(feature)
+            require_suitable_for_analysis(suitability, confirmed_uncertain=body.confirm_uncertain_suitability,
+                                          block_incompatible=False)
             plot.geom = geometry
-            plot.satellite_analysis = None
+            # Keep the last result for history, but mark it explicitly stale so
+            # it cannot be mistaken for evidence about the edited boundary.
+            if isinstance(plot.satellite_analysis, dict):
+                plot.satellite_analysis = {**plot.satellite_analysis, "geometry_staleness": "stale"}
             geometry_changed = True
     for key, value in changes.items():
         if key not in {"geojson", "coordinates"}:
@@ -172,6 +190,17 @@ def update_plot(
         refresh_snapshot_analysis(public_id, None)
     db.refresh(plot)
     return _plot_out(plot)
+
+
+@router.post("/suitability-check")
+def check_plot_suitability(body: SuitabilityCheckIn,
+                           farmer: Farmer = Depends(get_current_farmer)) -> dict[str, Any]:
+    del farmer  # Authentication is required; submitted boundaries are checked before storage.
+    try:
+        validate_polygon(body.geojson)
+    except (InvalidGeoJSON, ValueError, TypeError, IndexError) as exc:
+        raise HTTPException(status_code=422, detail="A valid plot polygon is required") from exc
+    return assess_plot_suitability(body.geojson)
 
 
 @router.post("/{public_id}/satellite-analysis")
@@ -193,10 +222,13 @@ async def analyze_satellite(
         validate_polygon(geojson)
     except (InvalidGeoJSON, ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status_code=422, detail="A valid stored plot polygon is required") from exc
+    suitability = await asyncio.to_thread(assess_plot_suitability, geojson)
+    require_suitable_for_analysis(suitability, confirmed_uncertain=body.confirm_uncertain_suitability,
+                                  block_incompatible=True)
     report = await satellite_service.build_satellite_analysis_report(
         geojson=geojson,
         plot_id=public_id,
-        **body.model_dump(),
+        **body.model_dump(exclude={"confirm_uncertain_suitability"}),
     )
     analysis_id = uuid4().hex
     overlays = {}
@@ -261,6 +293,8 @@ def get_analysis_overlay(
     analysis = plot.satellite_analysis or {}
     if analysis.get("analysis_id") != analysis_id:
         raise HTTPException(status_code=409, detail="Satellite analysis changed. Run the analysis again.")
+    if analysis.get("geometry_staleness") == "stale":
+        raise HTTPException(status_code=409, detail="Plot geometry changed. Run the analysis again.")
     layer = analysis.get("overlays", {}).get(index_type)
     if not layer:
         raise HTTPException(status_code=404, detail="Satellite layer unavailable")
@@ -361,6 +395,9 @@ def create_plot(
         validate_polygon(feature)
     except (InvalidGeoJSON, ValueError, IndexError, TypeError) as exc:
         raise HTTPException(status_code=422, detail="A valid plot polygon is required") from exc
+    suitability = assess_plot_suitability(feature)
+    require_suitable_for_analysis(suitability, confirmed_uncertain=body.confirm_uncertain_suitability,
+                                  block_incompatible=False)
     plot.geom = geojson_to_text(feature)
     db.add(plot)
     db.commit()

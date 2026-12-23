@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     # When true and GEE has no usable scene, use an explicit demo optical sample
     # (never invents numbers in production — for local MVP demos only).
     satellite_demo_fallback: bool = False
+    land_suitability_lookback_days: int = Field(default=120, ge=30, le=365)
+    land_suitability_min_observations: int = Field(default=3, ge=1, le=30)
+    land_suitability_min_valid_coverage_pct: float = Field(default=55, gt=0, le=100)
+    land_suitability_incompatible_class_pct: float = Field(default=65, gt=50, le=100)
+    land_suitability_combined_incompatible_pct: float = Field(default=80, gt=60, le=100)
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.2"
     llm_config: str = Field(default="local", validation_alias="LLM_config")
@@ -53,6 +58,7 @@ class Settings(BaseSettings):
 
     # Experimental Prithvi integration is opt-in and does not affect startup.
     prithvi_enabled: bool = False
+    prithvi_evaluation_dir: str = "/app/prithvi-evaluations"
     prithvi_base_url: str = "http://prithvi:8090"
     prithvi_connect_timeout_seconds: float = Field(default=3.0, gt=0, le=60)
     prithvi_read_timeout_seconds: float = Field(default=15.0, gt=0, le=120)

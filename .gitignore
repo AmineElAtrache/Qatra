@@ -109,3 +109,12 @@ features-plan-team.md
 
 # Local Google Cloud service account keys
 /gen-lang-client-*.json
+
+# Local satellite reports and generated files
+/MA004-report.json
+*.tsbuildinfo
+
+# Local database backups and Docker archives
+/docker-backups/
+*.dump
+*.tar

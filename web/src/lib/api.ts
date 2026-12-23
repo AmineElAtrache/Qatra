@@ -6,6 +6,50 @@ export function apiBase(): string {
   return API;
 }
 
+export type PrithviJob = { analysis_id: string; start_date: string; end_date: string; submission_status: string; technical_status: string | null; scientific_status: string | null; current_stage: string | null; safe_error_code: string | null; created_at: string; execution_duration_seconds: number | null; missing_data_reasons: string[]; acquisition_selection_truncated: boolean | null; geometry_staleness: string };
+export type PrithviHistory = { items: PrithviJob[]; page: number; page_size: number; total: number; total_pages: number };
+export type PrithviReport = Record<string, any>;
+export const createPrithviAnalysis = (token: string, plot: string, body: { start_date: string; end_date: string; max_acquisitions: number; min_parcel_valid_pct?: number; min_context_valid_pct?: number; confirm_uncertain_suitability?: boolean }) => call<PrithviJob>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses`, { method: "POST", body: JSON.stringify(body) }, token);
+export const listPrithviAnalyses = (token: string, plot: string, page = 1) => call<PrithviHistory>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses?page=${page}&page_size=10`, {}, token);
+export const getPrithviAnalysis = (token: string, plot: string, id: string) => call<PrithviJob>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(id)}`, {}, token);
+export const reconcilePrithviAnalysis = (token: string, plot: string, id: string) => call<PrithviJob>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(id)}/reconcile`, { method: "POST" }, token);
+export const getPrithviReport = (token: string, plot: string, id: string) => call<PrithviReport>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(id)}/report`, {}, token);
+export const getPrithviArtifacts = (token: string, plot: string, id: string) => call<{ artifacts: { artifact_id: string; display_name: string; artifact_type: string; media_type: string; retrieval_url: string }[] }>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(id)}/artifacts`, {}, token);
+export const getPrithviArtifactJson = (token: string, plot: string, analysisId: string, artifactId: string) => call<Record<string, any>>(`/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(analysisId)}/artifacts/${encodeURIComponent(artifactId)}`, {}, token);
+export async function getPrithviRasterPreview(token: string, plot: string, analysisId: string, artifactId: string): Promise<{ url: string; bounds: [[number, number], [number, number]]; observedAt: string }> {
+  const path = `/plots/${encodeURIComponent(plot)}/prithvi-analyses/${encodeURIComponent(analysisId)}/map-layers/${encodeURIComponent(artifactId)}`;
+  const response = await fetch(`${API}/api/v1${path}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+  if (!response.ok) throw new ApiError(response.status, response.statusText);
+  if (response.headers.get("X-Qatra-Raster-CRS") !== "EPSG:4326") throw new ApiError(502, "La carte n’est pas dans un système géographique compatible.");
+  let bounds: number[];
+  try { bounds = JSON.parse(response.headers.get("X-Qatra-Raster-Bounds") || "null"); } catch { throw new ApiError(502, "Emprise de carte invalide"); }
+  if (!Array.isArray(bounds) || bounds.length !== 4 || bounds.some(v => typeof v !== "number" || !Number.isFinite(v)) || bounds[0] < -180 || bounds[2] > 180 || bounds[1] < -90 || bounds[3] > 90 || bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) throw new ApiError(502, "Emprise de carte invalide");
+  return { url: URL.createObjectURL(await response.blob()), bounds: [[bounds[1], bounds[0]], [bounds[3], bounds[2]]], observedAt: response.headers.get("X-Qatra-Observed-At") || "" };
+}
+export async function getAuthenticatedImage(token: string, path: string): Promise<string> {
+  const response = await fetch(`${API}/api/v1${path}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+  if (!response.ok) throw new ApiError(response.status, response.statusText);
+  return URL.createObjectURL(await response.blob());
+}
+export async function downloadAuthenticatedArtifact(token: string, path: string, name: string, expectedMediaType?: string): Promise<void> {
+  // The backend catalog deliberately returns public API URLs. Other callsites
+  // pass API-relative routes, so normalize exactly once here.
+  const apiPath = path.startsWith("/api/v1/") ? path : `/api/v1${path}`;
+  const response = await fetch(`${API}${apiPath}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+  if (!response.ok) throw new ApiError(response.status, response.statusText);
+  const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+  if (expectedMediaType && mediaType !== expectedMediaType.toLowerCase()) throw new ApiError(502, "Le fichier reçu ne correspond pas au type attendu.");
+  const bytes = await response.arrayBuffer();
+  const signature = new Uint8Array(bytes.slice(0, 8));
+  if (mediaType === "image/png" && !(signature.length >= 8 && [137,80,78,71,13,10,26,10].every((v, i) => signature[i] === v))) throw new ApiError(502, "Image PNG invalide.");
+  if (mediaType === "image/tiff" && !(signature[0] === 73 && signature[1] === 73 && signature[2] === 42 && signature[3] === 0 || signature[0] === 77 && signature[1] === 77 && signature[2] === 0 && signature[3] === 42)) throw new ApiError(502, "Fichier GeoTIFF invalide.");
+  if (mediaType === "application/pdf" && new TextDecoder().decode(bytes.slice(0, 5)) !== "%PDF-") throw new ApiError(502, "Document PDF invalide.");
+  if (mediaType === "application/json") { try { JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new ApiError(502, "Rapport JSON invalide."); } }
+  const url = URL.createObjectURL(new Blob([bytes], { type: mediaType || "application/octet-stream" }));
+  const link = document.createElement("a"); link.href = url; link.download = name; link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -22,13 +66,14 @@ async function call<T>(path: string, init: RequestInit = {}, token?: string): Pr
   try {
     r = await fetch(`${API}/api/v1${path}`, { ...init, headers, cache: "no-store" });
   } catch {
-    throw new ApiError(0, "L'API ne répond pas. Vérifiez que le backend tourne sur " + API + ".");
+    throw new ApiError(0, "Connexion temporairement indisponible. Le dernier état enregistré est conservé.");
   }
   if (!r.ok) {
     let detail = r.statusText;
     try {
       const body = await r.json();
       if (typeof body?.detail === "string") detail = body.detail;
+      else if (typeof body?.detail?.code === "string") detail = body.detail.code;
       else if (Array.isArray(body?.detail)) {
         // FastAPI validation errors: [{loc, msg, ...}] → one readable line.
         const msgs = body.detail.map((d: { msg?: string }) => d?.msg).filter(Boolean);
@@ -74,9 +119,13 @@ export const createPlot = (token: string, body: PlotCreate) =>
 export const updatePlot = (token: string, plotId: string, body: PlotUpdate) =>
   call<Plot>(`/plots/${encodeURIComponent(plotId)}`, { method: "PATCH", body: JSON.stringify(body) }, token);
 
-export const runRecommendation = (token: string, plotId: string) =>
+export type SuitabilityAssessment = { status: "compatible" | "uncertain" | "incompatible" | "unavailable"; reason: string | null; observations: number; valid_coverage_pct: number | null; land_cover_proportions: Record<string, number> | null };
+export const checkPlotSuitability = (token: string, geojson: unknown) =>
+  call<SuitabilityAssessment>("/plots/suitability-check", { method: "POST", body: JSON.stringify({ geojson }) }, token);
+
+export const runRecommendation = (token: string, plotId: string, confirmedUncertain = false) =>
   call<{ id: number; recommendation: Recommendation }>(
-    `/plots/${encodeURIComponent(plotId)}/recommendation`,
+    `/plots/${encodeURIComponent(plotId)}/recommendation?confirm_uncertain_suitability=${confirmedUncertain}`,
     { method: "POST" },
     token,
   );

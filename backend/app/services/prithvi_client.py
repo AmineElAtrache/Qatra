@@ -4,6 +4,7 @@ This module deliberately contains no route, authorization, persistence, or
 retry behavior. Callers must scope access to a Qatra plot before using it.
 """
 
+import hashlib
 import json
 import logging
 import math
@@ -11,6 +12,7 @@ import posixpath
 import re
 import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
@@ -27,12 +29,16 @@ ARTIFACT_IDS = frozenset({
     "prithvi_anomaly_zscore", "neighborhood_quality", "anomaly_patch_coverage",
     "change_patch_coverage", "change_map", "anomaly_comparison",
     "ndmi_anomaly_zscore", "ndvi_anomaly_zscore", "anomaly_explanation",
+    "prithvi_spectral_influence", "prithvi_spectral_influence_plot",
 })
 ARTIFACT_MEDIA_TYPES = {
     "advanced_satellite_analysis": "image/png",
     "anomaly_explanation": "application/json",
+    "prithvi_spectral_influence": "application/json",
+    "prithvi_spectral_influence_plot": "image/png",
     **{artifact_id: "image/tiff" for artifact_id in ARTIFACT_IDS - {
         "advanced_satellite_analysis", "anomaly_explanation",
+        "prithvi_spectral_influence", "prithvi_spectral_influence_plot",
     }},
 }
 _JSON_RESPONSE_LIMIT = 2 * 1024 * 1024
@@ -131,6 +137,10 @@ class PrithviReportNotAvailable(PrithviNotReady):
 
 class PrithviRequestRejected(PrithviClientError):
     """Prithvi rejected the supplied request."""
+
+
+class PrithviIdempotencyConflict(PrithviClientError):
+    """A stable submission key is already bound to a different request."""
 
 
 class PrithviInvalidRequest(PrithviClientError):
@@ -232,6 +242,24 @@ class PrithviJobStatus(BaseModel):
     report_generated: bool = False
 
 
+class PrithviIdempotencyLookup(BaseModel):
+    idempotency_key: UUID
+    request_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    job: PrithviJobStatus
+
+
+def prithvi_request_fingerprint(request: PrithviAnalysisRequest) -> str:
+    """Match the service fingerprint of the validated effective request DTO."""
+    canonical = json.dumps(
+        request.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
 class PrithviArtifactManifestItem(BaseModel):
     artifact_id: str
     size_bytes: int = Field(ge=1)
@@ -267,6 +295,7 @@ class PrithviReport(BaseModel):
     ndvi_ndmi_comparison: dict
     visualization: object
     anomaly_evidence: object
+    spectral_xai: dict | None = None
     artifact_manifest: list[PrithviArtifactManifestItem]
     missing_data_reasons: list[str]
     scientific_limitations: list[str]
@@ -340,6 +369,13 @@ class PrithviArtifactCatalog(BaseModel):
         return self
 
 
+@dataclass(frozen=True)
+class PrithviRasterPreview:
+    content: bytes
+    bounds: tuple[float, float, float, float]
+    observed_at: str
+
+
 class PrithviClient:
     """Pooled async client for the fixed internal service URL."""
 
@@ -399,18 +435,42 @@ class PrithviClient:
     async def model_info(self) -> PrithviModelInfo:
         return await self._request("GET", "/v1/model/info", PrithviModelInfo, model_info=True)
 
-    async def submit_analysis(self, request: PrithviAnalysisRequest) -> PrithviAnalysisAccepted:
+    async def submit_analysis(
+        self,
+        request: PrithviAnalysisRequest,
+        idempotency_key: UUID | str | None = None,
+    ) -> PrithviAnalysisAccepted:
         # Intentionally one attempt: timeout may occur after remote acceptance.
         try:
             request = PrithviAnalysisRequest.model_validate(request.model_dump(mode="python"))
         except (AttributeError, ValueError, TypeError):
             raise PrithviInvalidRequest("Invalid Prithvi analysis request") from None
+        headers = None
+        if idempotency_key is not None:
+            normalized_key = _normalize_analysis_id(idempotency_key)
+            headers = {"Idempotency-Key": str(normalized_key)}
         accepted = await self._request(
             "POST", "/internal/v1/analyses", PrithviAnalysisAccepted,
             json=request.model_dump(mode="json"),
+            headers=headers,
             submission=True,
         )
         return accepted
+
+    async def get_analysis_by_idempotency_key(
+        self, idempotency_key: UUID | str
+    ) -> PrithviIdempotencyLookup:
+        normalized_key = _normalize_analysis_id(idempotency_key)
+        result = await self._request(
+            "GET",
+            f"/internal/v1/analyses/by-idempotency-key/{normalized_key}",
+            PrithviIdempotencyLookup,
+        )
+        if result.idempotency_key != normalized_key:
+            raise PrithviInvalidResponse("Prithvi returned a mismatched idempotency key")
+        if result.job.plot_id == "":
+            raise PrithviInvalidResponse("Prithvi returned an invalid job identity")
+        return result
 
     async def get_analysis(self, analysis_id: UUID | str) -> PrithviJobStatus:
         analysis_id = _normalize_analysis_id(analysis_id)
@@ -448,6 +508,46 @@ class PrithviClient:
         )
         self._verify_identity(result.analysis_id, analysis_id)
         return result
+
+    async def raster_preview(self, analysis_id: UUID | str, artifact_id: str) -> PrithviRasterPreview:
+        analysis_id = _normalize_analysis_id(analysis_id)
+        if artifact_id not in {"change_map", "prithvi_anomaly_zscore", "prithvi_anomaly_mask",
+                               "anomaly_quality_class", "anomaly_patch_coverage", "neighborhood_quality",
+                               "ndvi_anomaly_zscore", "ndmi_anomaly_zscore", "anomaly_comparison"}:
+            raise PrithviArtifactNotFound("Prithvi artifact was not found")
+        response = None
+        try:
+            request = self._client.build_request(
+                "GET", f"/internal/v1/analyses/{analysis_id}/artifacts/{artifact_id}/preview",
+                timeout=httpx.Timeout(connect=self._client.timeout.connect,
+                                      read=self._artifact_read_timeout,
+                                      write=self._client.timeout.write, pool=self._client.timeout.pool),
+            )
+            response = await self._client.send(request, stream=True)
+            self._raise_for_status(response.status_code, "artifact")
+            if response.headers.get("content-type", "").split(";", 1)[0].lower() != "image/png":
+                raise PrithviInvalidResponse("Prithvi returned an unsupported preview type")
+            content = await self._read_bounded(response, 8 * 1024 * 1024)
+            if not content.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise PrithviInvalidResponse("Prithvi returned an invalid raster preview")
+            try:
+                raw = json.loads(response.headers["X-Qatra-Raster-Bounds"])
+                bounds = tuple(float(value) for value in raw)
+            except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+                raise PrithviInvalidResponse("Prithvi returned invalid raster bounds") from None
+            if len(bounds) != 4 or not all(math.isfinite(v) for v in bounds):
+                raise PrithviInvalidResponse("Prithvi returned invalid raster bounds")
+            west, south, east, north = bounds
+            if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
+                raise PrithviInvalidResponse("Prithvi returned invalid raster bounds")
+            return PrithviRasterPreview(content, bounds, response.headers.get("X-Qatra-Observed-At", ""))
+        except httpx.TimeoutException:
+            raise PrithviTimeout("Prithvi raster preview timed out") from None
+        except httpx.HTTPError:
+            raise PrithviUnavailable("Prithvi raster preview failed") from None
+        finally:
+            if response is not None:
+                await response.aclose()
 
     @asynccontextmanager
     async def open_artifact(self, analysis_id: UUID | str, artifact_id: str):
@@ -565,6 +665,8 @@ class PrithviClient:
                         raise PrithviRequestRejected("Prithvi rejected the analysis request")
                     if response.status_code == 429:
                         raise PrithviQueueFull("Prithvi queue is full")
+                    if response.status_code == 409:
+                        raise PrithviIdempotencyConflict("Prithvi idempotency key conflicts with an earlier request")
                     if response.status_code != 202:
                         raise PrithviAmbiguousSubmission("Prithvi submission outcome is unknown")
                 else:
@@ -584,7 +686,10 @@ class PrithviClient:
                     raise PrithviInvalidResponse("Prithvi returned inconsistent readiness")
                 status_code = response.status_code
         except PrithviClientError as exc:
-            if submission and not isinstance(exc, (PrithviRequestRejected, PrithviQueueFull, PrithviAmbiguousSubmission)):
+            if submission and not isinstance(exc, (
+                PrithviRequestRejected, PrithviQueueFull, PrithviIdempotencyConflict,
+                PrithviAmbiguousSubmission,
+            )):
                 raise PrithviAmbiguousSubmission("Prithvi submission outcome is unknown") from None
             raise
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:

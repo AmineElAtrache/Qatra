@@ -88,6 +88,7 @@ export interface PlotUpdate {
   area_ha?: number;
   last_irrigation_on?: string | null;
   coordinates?: number[][][];
+  confirm_uncertain_suitability?: boolean;
 }
 
 export interface PlotCreate {
@@ -98,6 +99,7 @@ export interface PlotCreate {
   area_ha: number;
   last_irrigation_on?: string | null;
   coordinates?: number[][][] | null;
+  confirm_uncertain_suitability?: boolean;
 }
 
 export interface AdvisorPlot {
@@ -207,4 +209,5 @@ export interface SatelliteAnalysisRequest {
   later_scene_id?: string;
   include_spatial_difference: boolean;
   generate_overlays: boolean;
+  confirm_uncertain_suitability?: boolean;
 }

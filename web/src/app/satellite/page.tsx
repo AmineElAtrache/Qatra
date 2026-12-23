@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
@@ -23,10 +23,17 @@ import {
   advisorPlots,
   analyzeSatellite,
   ApiError,
+  checkPlotSuitability,
   getSatelliteOverlay,
   listPlots,
+  createPrithviAnalysis, getPrithviAnalysis, getPrithviReport, listPrithviAnalyses,
+  reconcilePrithviAnalysis,
+  getPrithviArtifacts, getPrithviRasterPreview,
+  getAuthenticatedImage, downloadAuthenticatedArtifact,
+  getPrithviArtifactJson,
 } from "@/lib/api";
 import { ringFromFeature } from "@/lib/geo";
+import { farmerAnalysisSummary } from "@/lib/prithvi-farmer";
 import { useSession } from "@/lib/session";
 import type {
   AdvisorPlot,
@@ -49,29 +56,29 @@ const PlotMap = dynamic(() => import("@/components/map/PlotMap"), {
 const LAYERS = [
   {
     key: "ndvi",
-    label: "Végétation",
-    name: "NDVI",
+    label: "État apparent",
+    name: "Végétation",
     icon: Sprout,
     palette: "#440154, #21918c, #fde725",
   },
   {
     key: "ndmi",
-    label: "Humidité",
-    name: "NDMI",
+    label: "Humidité de la végétation",
+    name: "Humidité",
     icon: Droplets,
     palette: "#8c510a, #f6e8c3, #5ab4ac, #01665e",
   },
   {
     key: "ndvi_delta",
-    label: "Évolution végétation",
-    name: "Δ NDVI",
+    label: "Évolution de la végétation",
+    name: "Végétation · évolution",
     icon: ScanLine,
     palette: "#b2182b, #f7f7f7, #2166ac",
   },
   {
     key: "ndmi_delta",
-    label: "Évolution humidité",
-    name: "Δ NDMI",
+    label: "Évolution de l’humidité apparente",
+    name: "Humidité · évolution",
     icon: Layers3,
     palette: "#b2182b, #f7f7f7, #2166ac",
   },
@@ -102,6 +109,43 @@ const REASONS: Record<string, string> = {
   optical_valid_coverage_below_threshold:
     "La couverture de pixels valides est insuffisante.",
 };
+const FARMER_MAP_LAYERS = new Set([
+  "change_map", "prithvi_anomaly_mask",
+  "ndvi_anomaly_zscore", "ndmi_anomaly_zscore",
+]);
+const FARMER_MAP_NAMES: Record<string, string> = {
+  change_map: "Changements détectés dans le contexte",
+  prithvi_anomaly_mask: "Zones de contexte inhabituelles",
+  ndvi_anomaly_zscore: "Écart de végétation (NDVI)",
+  ndmi_anomaly_zscore: "Écart d’humidité de surface (NDMI)",
+};
+const TECHNICAL_ARTIFACTS: Record<string, { label: string; group: "json" | "maps" | "visuals" | "xai" }> = {
+  advanced_satellite_analysis: { label: "Visualisation scientifique à neuf panneaux", group: "visuals" },
+  change_map: { label: "Carte des changements Prithvi", group: "maps" },
+  change_patch_coverage: { label: "Couverture des zones de changement", group: "maps" },
+  prithvi_anomaly_mask: { label: "Masque des changements inhabituels", group: "maps" },
+  prithvi_anomaly_zscore: { label: "Carte du score d’anomalie", group: "maps" },
+  anomaly_quality_class: { label: "Classes de qualité des zones", group: "maps" },
+  anomaly_patch_coverage: { label: "Couverture des zones analysées", group: "maps" },
+  neighborhood_quality: { label: "Qualité du voisinage observé", group: "maps" },
+  ndvi_anomaly_zscore: { label: "Comparaison avec l’évolution de la végétation", group: "maps" },
+  ndmi_anomaly_zscore: { label: "Comparaison avec l’humidité apparente", group: "maps" },
+  anomaly_comparison: { label: "Comparaison des méthodes", group: "maps" },
+  anomaly_explanation: { label: "Éléments d’observation des zones signalées", group: "xai" },
+  prithvi_spectral_influence: { label: "Sensibilité aux bandes spectrales (JSON)", group: "xai" },
+  prithvi_spectral_influence_plot: { label: "Graphique de sensibilité spectrale", group: "xai" },
+};
+function farmerStatus(value: string | null | undefined): string {
+  const labels: Record<string, string> = {
+    pending: "Analyse en préparation", submitting: "Envoi en cours", accepted: "Demande acceptée",
+    unknown: "État à vérifier", not_transmitted: "Demande non transmise", queued: "Analyse en attente",
+    running: "Analyse en cours", acquiring: "Recherche des images satellites", analyzing: "Analyse des changements",
+    completed: "Analyse terminée", failed: "Analyse interrompue", interrupted: "Analyse interrompue",
+    complete: "résultats expérimentaux disponibles", partial: "résultats partiels",
+    unavailable: "résultats indisponibles", experimental: "résultats expérimentaux",
+  };
+    return value ? labels[value] || "État enregistré" : "En attente";
+}
 function dateValue(date: Date) {
   return date.toISOString().slice(0, 10);
 }
@@ -180,10 +224,9 @@ function SatelliteWorkspace({ session }: { session: Session }) {
           <span className="satellite-eyebrow">
             <Satellite size={16} /> OBSERVATION SATELLITE
           </span>
-          <h1>Votre parcelle, au fil du temps.</h1>
+          <h1>Suivez l'évolution de votre parcelle</h1>
           <p>
-            Explorez la végétation et l’humidité à partir des acquisitions
-            Sentinel-2.
+            Suivez la végétation et son humidité spectrale avec les observations satellites disponibles.
           </p>
         </div>
         {plots.length > 0 && (
@@ -269,14 +312,37 @@ function Analysis({
   } | null>(null);
   const [imageBusy, setImageBusy] = useState(false);
   const [imageError, setImageError] = useState("");
+  const [prithviLayer, setPrithviLayer] = useState<{ url: string; bounds: [[number, number], [number, number]]; observedAt: string; artifactId: string } | null>(null);
+  const [periodMode, setPeriodMode] = useState<"current" | "30" | "90" | "180" | "custom">("90");
+  const [launchRequest, setLaunchRequest] = useState<{ id: number; start_date: string; end_date: string; confirm_uncertain_suitability: boolean } | null>(null);
+  const [orchestrationBusy, setOrchestrationBusy] = useState(false);
+  const [prithviPending, setPrithviPending] = useState(false);
+  const [prithviHistoryLoaded, setPrithviHistoryLoaded] = useState(false);
+  const markPrithviHistoryLoaded = useCallback(() => setPrithviHistoryLoaded(true), []);
+  const [suitabilityMessage, setSuitabilityMessage] = useState("");
   const requestRef = useRef<AbortController | null>(null);
+  const orchestrationRef = useRef(false);
+  const launchIdRef = useRef(0);
   useEffect(() => () => requestRef.current?.abort(), []);
+  useEffect(() => { setPrithviHistoryLoaded(false); }, [plot.public_id]);
+  useEffect(() => () => { if (prithviLayer?.url) URL.revokeObjectURL(prithviLayer.url); }, [prithviLayer?.url]);
   const ring = useMemo(() => ringFromFeature(plot.geojson), [plot.geojson]);
   const days = (new Date(end).getTime() - new Date(start).getTime()) / 86400000;
   const validRange = Boolean(
-    start && end && Number.isFinite(days) && days >= 0 && days <= 366,
+    start && end && Number.isFinite(days) && days >= 0 && days <= 364,
   );
   const acquisitions = report?.available_acquisitions ?? [];
+  const farmerAcquisitions = useMemo(() => {
+    const byDay = new Map<string, SatelliteAcquisition>();
+    for (const item of acquisitions) {
+      const day = item.observed_at.slice(0, 10);
+      const previous = byDay.get(day);
+      const score = (value: SatelliteAcquisition) => value.valid_pixel_pct ?? -1;
+      if (!previous || score(item) > score(previous)
+        || (score(item) === score(previous) && item.scene_id.localeCompare(previous.scene_id) < 0)) byDay.set(day, item);
+    }
+    return [...byDay.values()].sort((a, b) => a.observed_at.localeCompare(b.observed_at));
+  }, [acquisitions]);
   const comparison = report?.temporal_comparison;
   const observed =
     acquisitions.find((item) => item.scene_id === comparison?.later_scene_id) ??
@@ -335,7 +401,7 @@ function Analysis({
     };
   }, [layer, report, session.token, plot.public_id, signOut]);
 
-  async function analyze(compare = false) {
+  async function analyze(compare = false, confirmedSuitability = false) {
     if (!validRange || busy) return;
     const controller = new AbortController();
     requestRef.current = controller;
@@ -350,6 +416,7 @@ function Analysis({
           end_date: end,
           include_spatial_difference: true,
           generate_overlays: true,
+          confirm_uncertain_suitability: confirmedSuitability,
           ...(compare
             ? { earlier_scene_id: earlier, later_scene_id: later }
             : {}),
@@ -373,12 +440,78 @@ function Analysis({
     } catch (err) {
       if (controller.signal.aborted) return;
       if (err instanceof ApiError && err.status === 401) signOut();
-      else
+      else if (err instanceof ApiError && err.message === "suitability_confirmation_required") {
+        if (window.confirm("Les observations récentes ne suffisent pas à confirmer la nature agricole du contour. Confirmez-vous qu’il s’agit bien d’une parcelle agricole ?")) {
+          setSuitabilityMessage("Vérification incertaine confirmée — relance de Sentinel-2 et Prithvi");
+          setLaunchRequest({ id: ++launchIdRef.current, start_date: start, end_date: end,
+            confirm_uncertain_suitability: true });
+          window.setTimeout(() => void analyze(compare, true), 0);
+        } else setError("Analyse annulée. Aucune analyse n’a été créée.");
+      } else if (err instanceof ApiError && err.message === "plot_not_agricultural") {
+        setError("Cette zone paraît principalement bâtie ou recouverte d’eau. Vérifiez le contour avant l’analyse agricole.");
+      } else
         setError(
           err instanceof Error ? err.message : "L’analyse a échoué. Réessayez.",
         );
     } finally {
       if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  function choosePeriod(mode: "current" | "30" | "90" | "180" | "custom") {
+    setPeriodMode(mode);
+    if (mode === "custom") return;
+    const endDate = new Date();
+    const days = mode === "current" ? 14 : mode === "30" ? 30 : mode === "180" ? 180 : 90;
+    const startDate = new Date(endDate.getTime() - (days - 1) * 86400000);
+    setStart(dateValue(startDate));
+    setEnd(dateValue(endDate));
+    setReport(null);
+    setOverlay(null);
+    setPrithviLayer(null);
+  }
+
+  async function analyzeAll(compare = false) {
+    if (orchestrationRef.current || busy || !validRange || !ring || !plot.geojson) return;
+    orchestrationRef.current = true;
+    setOrchestrationBusy(true);
+    setError("");
+    setReport(null);
+    setOverlay(null);
+    setPrithviLayer(null);
+    setSuitabilityMessage("Vérification de la couverture du sol…");
+    try {
+      const assessment = await checkPlotSuitability(session.token, plot.geojson);
+      if (assessment.status === "incompatible") {
+        setSuitabilityMessage(assessment.reason === "predominantly_built_up"
+          ? "Cette zone semble principalement occupée par des bâtiments. Choisissez une zone cultivée pour obtenir une analyse agricole pertinente."
+          : "Cette zone semble principalement recouverte d’eau. Choisissez une zone cultivée pour obtenir une analyse agricole pertinente.");
+        return;
+      }
+      let confirmed = false;
+      if (assessment.status === "uncertain" || assessment.status === "unavailable") {
+        const unavailable = assessment.status === "unavailable";
+        const accepted = window.confirm(unavailable
+          ? "La couverture du sol n’est pas disponible. Confirmez-vous que ce contour correspond à une parcelle agricole ?"
+          : "Les observations de couverture du sol sont incertaines. Confirmez-vous que ce contour correspond à une parcelle agricole ?");
+        if (!accepted) {
+          setSuitabilityMessage("Vérification annulée");
+          return;
+        }
+        confirmed = true;
+      }
+      setSuitabilityMessage(confirmed
+        ? "Vérification incertaine confirmée — lancement de Sentinel-2 et Prithvi"
+        : "Terrain compatible — lancement de Sentinel-2 et Prithvi");
+      setLaunchRequest({ id: ++launchIdRef.current, start_date: start, end_date: end,
+        confirm_uncertain_suitability: confirmed });
+      await analyze(compare, confirmed);
+    } catch (failure) {
+      setSuitabilityMessage("");
+      setError(failure instanceof Error ? failure.message : "La couverture du sol n’a pas pu être vérifiée.");
+    } finally {
+      orchestrationRef.current = false;
+      setOrchestrationBusy(false);
     }
   }
 
@@ -391,66 +524,32 @@ function Analysis({
       (acquisitions.find((item) => item.scene_id === later)?.observed_at ?? "");
   return (
     <>
-      <form
+      <section
         className="satellite-period"
-        onSubmit={(event) => {
-          event.preventDefault();
-          analyze();
-        }}
       >
-        <div className="satellite-period-label">
-          <CalendarDays size={21} />
-          <div>
-            <strong>Période d’observation</strong>
-            <span>Jusqu’à un an d’acquisitions</span>
-          </div>
-        </div>
-        <label>
-          Du
-          <input
-            type="date"
-            value={start}
-            max={end}
-            required
-            disabled={busy}
-            onChange={(event) => {
-              setStart(event.target.value);
-              setReport(null);
-            }}
-          />
-        </label>
-        <label>
-          Au
-          <input
-            type="date"
-            value={end}
-            min={start}
-            max={dateValue(new Date())}
-            required
-            disabled={busy}
-            onChange={(event) => {
-              setEnd(event.target.value);
-              setReport(null);
-            }}
-          />
-        </label>
+        <label className="satellite-period-select"><span><CalendarDays size={16} /> Période d’observation</span><select value={periodMode} disabled={busy || orchestrationBusy} onChange={event => choosePeriod(event.target.value as typeof periodMode)}><option value="current">Dernière observation</option><option value="30">30 derniers jours</option><option value="90">90 derniers jours (recommandé)</option><option value="180">6 derniers mois</option><option value="custom">Période personnalisée</option></select></label>
+        {periodMode === "custom" && <><label>Du<input type="date" value={start} max={end} required disabled={busy || orchestrationBusy} onChange={event => { setStart(event.target.value); setReport(null); }} /></label><label>Au<input type="date" value={end} min={start} max={dateValue(new Date())} required disabled={busy || orchestrationBusy} onChange={event => { setEnd(event.target.value); setReport(null); }} /></label></>}
         <button
+          type="button"
           className="btn btn-primary"
-          disabled={busy || !ring || !validRange}
+          disabled={busy || orchestrationBusy || prithviPending || !prithviHistoryLoaded || !ring || !validRange}
+          onClick={() => void analyzeAll()}
         >
-          {busy ? (
+          {busy || orchestrationBusy ? (
             <LoaderCircle size={18} className="spin" />
           ) : (
             <Satellite size={18} />
           )}
-          {busy ? "Analyse en cours…" : "Analyser la parcelle"}
+          {busy || orchestrationBusy ? "Analyses en cours…" : prithviPending ? "Analyse avancée en cours…" : !prithviHistoryLoaded ? "Vérification de l’historique…" : "Analyser ma parcelle"}
         </button>
+        {periodMode === "current" && <p className="small muted">Recherche de la photo la plus récente sur 14 jours. Si l’historique est insuffisant pour Prithvi, Qatra vous proposera une période plus longue sans la changer à votre place.</p>}
         {!validRange && (
           <p className="satellite-form-error" role="alert">
-            Choisissez une période ordonnée de 366 jours maximum.
+            Choisissez une période ordonnée de 365 jours maximum.
           </p>
         )}
-      </form>
+      </section>
+      {suitabilityMessage && <p className="notice" role="status">{suitabilityMessage}</p>}
       {!ring && (
         <div className="notice error">
           <MapPinned size={20} />
@@ -464,6 +563,7 @@ function Analysis({
           {error}
         </div>
       )}
+      {busy && <p className="notice" role="status"><LoaderCircle size={16} className="spin" /> Analyse des acquisitions Sentinel-2 et préparation des tendances…</p>}
       <div className="satellite-workspace" aria-busy={busy}>
         <section
           className="satellite-map-card"
@@ -475,9 +575,9 @@ function Analysis({
               <strong>{plot.public_id}</strong>
             </span>
             <span>
-              {report?.overlays[layer]
+              {prithviLayer?.observedAt || (report?.overlays[layer]
                 ? displayDate(report.overlays[layer]!.observed_at)
-                : "Fond de carte Esri"}
+                : "Fond de carte Esri")}
             </span>
           </div>
           <div className="satellite-map">
@@ -485,6 +585,7 @@ function Analysis({
               plots={mapPlots}
               selected={plot.public_id}
               overlayOpacity={opacity / 100}
+              rasterOverlay={prithviLayer}
             />
             {(busy || imageBusy) && (
               <div className="satellite-map-progress" role="status">
@@ -498,9 +599,11 @@ function Analysis({
           <div className="satellite-map-footer">
             <span>
               <span className="satellite-live-dot" />
-              {activeOverlay
+              {prithviLayer
+                ? `Prithvi · ${FARMER_MAP_NAMES[prithviLayer.artifactId] || "Couche du contexte"}`
+                : activeOverlay
                 ? `Sentinel-2 · ${currentLayer.name}`
-                : "Imagerie de référence Esri"}
+                : "Fond Esri uniquement — aucune couche d’analyse chargée"}
             </span>
             {activeOverlay && (
               <a
@@ -576,7 +679,7 @@ function Analysis({
             )}
             {report && !report.overlays[layer] && !busy && (
               <p className="satellite-layer-missing" role="status">
-                Cette couche est indisponible pour les acquisitions retenues.
+                Cette couche n’a pas été produite pour la période retenue. Cela ne signifie pas qu’aucun changement n’a eu lieu.
               </p>
             )}
           </section>
@@ -592,11 +695,11 @@ function Analysis({
                 </p>
                 <div className="satellite-metrics">
                   <div>
-                    <span>NDVI · Végétation</span>
+                    <span>État apparent de la végétation</span>
                     <strong>{number(observed.ndvi)}</strong>
                   </div>
                   <div>
-                    <span>NDMI · Humidité</span>
+                    <span>Humidité apparente végétation / surface</span>
                     <strong>{number(observed.ndmi)}</strong>
                   </div>
                 </div>
@@ -626,6 +729,7 @@ function Analysis({
           </section>
         </aside>
       </div>
+      <PrithviPanel key={`prithvi-${plot.public_id}`} token={session.token} plotId={plot.public_id} onRasterLayer={setPrithviLayer} launchRequest={launchRequest} onActiveJob={setPrithviPending} onHistoryLoaded={markPrithviHistoryLoaded} onExtendPeriod={() => { choosePeriod("custom"); const endDate = new Date(); setStart(dateValue(new Date(endDate.getTime() - 364 * 86400000))); setEnd(dateValue(endDate)); }} />
       {!report && !busy && (
         <div className="satellite-start">
           <Satellite size={25} />
@@ -668,11 +772,13 @@ function Analysis({
                 <CalendarDays size={20} />
                 <h2>Évolution dans le temps</h2>
                 <span>
-                  {acquisitions.length} acquisitions
+                  {acquisitions.length} photos satellites
                   {report.acquisition_selection.truncated ? " récentes" : ""}
                 </span>
               </div>
-              <Trend acquisitions={acquisitions} />
+              {farmerAcquisitions.length ? <Trend acquisitions={farmerAcquisitions} /> : <p className="notice">Aucune observation exploitable ne permet d’afficher l’évolution pour cette période.</p>}
+              <details className="satellite-expert-section">
+                <summary>Comparer des acquisitions précises</summary>
               <div className="satellite-comparison-controls">
                 <label>
                   Acquisition initiale
@@ -707,8 +813,8 @@ function Analysis({
                 </label>
                 <button
                   className="btn"
-                  disabled={busy || !comparisonValid || !validRange}
-                  onClick={() => analyze(true)}
+                  onClick={() => void analyze(true)}
+                  disabled={busy || orchestrationBusy || prithviPending || !comparisonValid || !validRange}
                 >
                   <ScanLine size={17} />
                   Comparer les dates
@@ -717,11 +823,11 @@ function Analysis({
               {comparison && (
                 <div className="satellite-comparison-metrics">
                   <div>
-                    <span>Variation NDVI</span>
+                    <span>Variation de la végétation</span>
                     <strong>{number(comparison.ndvi_change, true)}</strong>
                   </div>
                   <div>
-                    <span>Variation NDMI</span>
+                    <span>Variation de l’humidité apparente</span>
                     <strong>{number(comparison.ndmi_change, true)}</strong>
                   </div>
                   <div>
@@ -734,6 +840,7 @@ function Analysis({
                   </div>
                 </div>
               )}
+              </details>
             </section>
           )}
           <p className="satellite-source">
@@ -745,6 +852,215 @@ function Analysis({
       )}
     </>
   );
+}
+
+function PrithviPanel({ token, plotId, onRasterLayer, launchRequest, onActiveJob, onHistoryLoaded, onExtendPeriod }: { token: string; plotId: string; onRasterLayer: (layer: { url: string; bounds: [[number, number], [number, number]]; observedAt: string; artifactId: string } | null) => void; launchRequest: { id: number; start_date: string; end_date: string; confirm_uncertain_suitability: boolean } | null; onActiveJob: (active: boolean) => void; onHistoryLoaded: () => void; onExtendPeriod: () => void }) {
+  const [history, setHistory] = useState<import("@/lib/api").PrithviHistory | null>(null);
+  const [job, setJob] = useState<import("@/lib/api").PrithviJob | null>(null);
+  const [report, setReport] = useState<import("@/lib/api").PrithviReport | null>(null);
+  const [artifacts, setArtifacts] = useState<{ artifact_id: string; display_name: string; media_type: string; retrieval_url: string }[]>([]);
+  const [spectralChart, setSpectralChart] = useState("");
+  const [advancedVisualization, setAdvancedVisualization] = useState("");
+  const [scientificFullscreen, setScientificFullscreen] = useState(false);
+  const [spectralXai, setSpectralXai] = useState<Record<string, any> | null>(null);
+  const [selectedRaster, setSelectedRaster] = useState("");
+  const [rasterBusy, setRasterBusy] = useState(false);
+  const [page, setPage] = useState(1);
+  const [busy, setBusy] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [historyError, setHistoryError] = useState("");
+  const [pollError, setPollError] = useState(false);
+  const submittedLaunch = useRef(0);
+  const historySelection = useRef(0);
+  const rasterRequest = useRef(0);
+  useEffect(() => { let live = true; setHistory(null); setHistoryError(""); listPrithviAnalyses(token, plotId).then(v => { if (live) { setHistory(v); if (v.items[0]) setJob(v.items[0]); onHistoryLoaded(); } }).catch(e => { if (!live) return; setHistoryError(e instanceof ApiError && e.message === "prithvi_disabled" ? "Le suivi Prithvi est désactivé sur ce serveur." : "L’historique Prithvi est temporairement indisponible."); onHistoryLoaded(); }); return () => { live = false; }; }, [token, plotId, onHistoryLoaded]);
+  useEffect(() => () => { if (spectralChart) URL.revokeObjectURL(spectralChart); }, [spectralChart]);
+  useEffect(() => () => { if (advancedVisualization) URL.revokeObjectURL(advancedVisualization); }, [advancedVisualization]);
+  useEffect(() => {
+    if (!job || !["pending", "submitting", "accepted"].includes(job.submission_status) || ["completed", "failed", "interrupted"].includes(job.technical_status || "")) return;
+    let live = true;
+    let timer = 0;
+    let nextDelay = 3500;
+    const poll = async () => {
+      try { const next = await getPrithviAnalysis(token, plotId, job.analysis_id); nextDelay = 3500; if (live) { setJob(next); setPollError(false); } }
+      catch { nextDelay = 8000; if (live) setPollError(true); }
+      if (live) timer = window.setTimeout(poll, nextDelay);
+    };
+    timer = window.setTimeout(poll, 3500);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [job, token, plotId]);
+  useEffect(() => {
+    onActiveJob(Boolean(job && (["pending", "submitting", "accepted", "unknown", "not_transmitted"].includes(job.submission_status)
+      && !["completed", "failed", "interrupted"].includes(job.technical_status || ""))));
+  }, [job, onActiveJob]);
+  useEffect(() => {
+    let live = true;
+    rasterRequest.current += 1;
+    setRasterBusy(false);
+    setReport(null); setArtifacts([]); setSpectralChart(""); setAdvancedVisualization(""); setSpectralXai(null);
+    setSelectedRaster(""); onRasterLayer(null);
+    if (job?.technical_status === "completed" && job.scientific_status !== "unavailable") {
+      getPrithviReport(token, plotId, job.analysis_id).then(async value => {
+        if (!live) return; setReport(value);
+        const catalog = await getPrithviArtifacts(token, plotId, job.analysis_id);
+        if (live) {
+          setArtifacts(catalog.artifacts);
+          const availableIds = new Set(catalog.artifacts.map(item => item.artifact_id));
+          const preferredLayer = ["prithvi_anomaly_mask", "change_map", "ndvi_anomaly_zscore", "ndmi_anomaly_zscore"].find(id => availableIds.has(id));
+          if (preferredLayer) {
+            setSelectedRaster(preferredLayer);
+            setRasterBusy(true);
+            getPrithviRasterPreview(token, plotId, job.analysis_id, preferredLayer).then(layer => {
+              if (live) onRasterLayer({ ...layer, artifactId: preferredLayer }); else URL.revokeObjectURL(layer.url);
+            }).catch(() => { if (live) setError("La carte géographique n’est pas disponible. Cela ne signifie pas qu’aucun changement n’a été détecté."); }).finally(() => { if (live) setRasterBusy(false); });
+          }
+          if (availableIds.has("advanced_satellite_analysis")) {
+            getAuthenticatedImage(token, `/plots/${encodeURIComponent(plotId)}/prithvi-analyses/${encodeURIComponent(job.analysis_id)}/artifacts/advanced_satellite_analysis`).then(url => { if (live) setAdvancedVisualization(url); else URL.revokeObjectURL(url); }).catch(() => { if (live) setAdvancedVisualization(""); });
+          }
+          if (catalog.artifacts.some(item => item.artifact_id === "prithvi_spectral_influence")) {
+            getPrithviArtifactJson(token, plotId, job.analysis_id, "prithvi_spectral_influence").then(value => { if (live) setSpectralXai(value); }).catch(() => { if (live) setSpectralXai(null); });
+          }
+          if (catalog.artifacts.some(item => item.artifact_id === "prithvi_spectral_influence_plot")) {
+            getAuthenticatedImage(token, `/plots/${encodeURIComponent(plotId)}/prithvi-analyses/${encodeURIComponent(job.analysis_id)}/artifacts/prithvi_spectral_influence_plot`).then(url => { if (live) setSpectralChart(url); else URL.revokeObjectURL(url); }).catch(() => { if (live) setSpectralChart(""); });
+          }
+        }
+      }).catch(e => { if (live) setError(e.message); });
+    }
+    return () => { live = false; };
+  }, [job?.analysis_id, job?.technical_status, job?.scientific_status, token, plotId, onRasterLayer]);
+  useEffect(() => {
+    if (!launchRequest || submittedLaunch.current === launchRequest.id) return;
+    submittedLaunch.current = launchRequest.id;
+    void submit(launchRequest);
+  }, [launchRequest]);
+  async function refreshHistory(nextPage = page) { setHistory(await listPrithviAnalyses(token, plotId, nextPage)); setPage(nextPage); }
+  async function selectHistoryAnalysis(id: string) {
+    const requestId = ++historySelection.current;
+    try {
+      const selectedJob = await getPrithviAnalysis(token, plotId, id);
+      if (requestId === historySelection.current) { setJob(selectedJob); setError(""); }
+    } catch (failure) {
+      if (requestId === historySelection.current) setError(failure instanceof Error ? failure.message : "Historique indisponible");
+    }
+  }
+  async function showRaster(artifactId: string) {
+    const requestId = ++rasterRequest.current;
+    onRasterLayer(null); setSelectedRaster(artifactId);
+    if (!artifactId || !job) return;
+    setRasterBusy(true);
+    try {
+      const layer = await getPrithviRasterPreview(token, plotId, job.analysis_id, artifactId);
+      if (requestId === rasterRequest.current) onRasterLayer({ ...layer, artifactId });
+      else URL.revokeObjectURL(layer.url);
+    } catch (e) {
+      if (requestId === rasterRequest.current) setError(e instanceof Error ? e.message : "Couche cartographique indisponible");
+    } finally { if (requestId === rasterRequest.current) setRasterBusy(false); }
+  }
+  async function submit(request: NonNullable<typeof launchRequest>) {
+    setBusy(true); setError(""); onActiveJob(true);
+    const startedAt = Date.now();
+    try {
+      const value = await createPrithviAnalysis(token, plotId, {
+        start_date: request.start_date, end_date: request.end_date,
+        max_acquisitions: 20, min_parcel_valid_pct: 90, min_context_valid_pct: 90,
+        confirm_uncertain_suitability: request.confirm_uncertain_suitability,
+      });
+      setJob(value);
+      await refreshHistory(1);
+    } catch (failure) {
+      const apiFailure = failure instanceof ApiError ? failure : null;
+      if (apiFailure?.status === 409 && apiFailure.message === "suitability_confirmation_required") {
+        setError("La vérification de terrain doit être confirmée avant l’analyse Prithvi.");
+        onActiveJob(false);
+      } else if (apiFailure?.message === "plot_not_agricultural") {
+        setError("Cette zone paraît principalement bâtie ou recouverte d’eau; l’analyse agricole est bloquée.");
+        onActiveJob(false);
+      } else {
+        setError(apiFailure?.message === "prithvi_disabled"
+          ? "Le suivi Prithvi est désactivé sur ce serveur. Sentinel-2 peut tout de même être utilisé."
+          : "La demande Prithvi n’a pas abouti. Vérifiez l’historique avant de relancer pour éviter une demande en double.");
+        try {
+          const latest = await listPrithviAnalyses(token, plotId, 1);
+          setHistory(latest);
+          const recovered = latest.items.find(item => item.start_date === request.start_date && item.end_date === request.end_date && new Date(item.created_at).getTime() >= startedAt - 5000);
+          if (recovered) setJob(recovered);
+          else onActiveJob(apiFailure?.status === 0 || !apiFailure);
+        } catch { onActiveJob(apiFailure?.status === 0 || !apiFailure); }
+      }
+    } finally { setBusy(false); }
+  }
+  return <section className="panel satellite-prithvi" style={{ marginTop: 24, padding: 24 }}>
+    <span className="satellite-eyebrow"><Satellite size={16} /> OBSERVATION DU CONTEXTE</span>
+    <h2>Changements inhabituels à proximité</h2>
+    <p>La comparaison des photos satellites porte sur de grandes zones d’environ 480 m, qui peuvent couvrir plusieurs parcelles. Elle ne donne ni diagnostic ni conseil d’arrosage.</p>
+    {busy && <p className="notice" role="status"><LoaderCircle size={16} className="spin" /> Analyse en cours : recherche et comparaison des images satellites…</p>}
+    {error && <p className="notice error" role="alert">{error}</p>}
+    {job && <p className="satellite-job-status" role="status">{farmerStatus(job.current_stage || job.technical_status || job.submission_status)}</p>}
+    {job?.submission_status === "unknown" && <p className="notice" role="status">La réponse du service est incertaine. Consultez l’état avant de relancer; utilisez la réconciliation explicite ci-dessous.</p>}
+    {job?.technical_status === "failed" && <p className="notice error" role="alert">Le traitement n’a pas abouti. Vérifiez les dates et la qualité des images avant un nouvel essai.</p>}
+    {job?.technical_status === "interrupted" && <p className="notice" role="status">Le traitement a été interrompu. Consultez l’historique ou relancez une nouvelle analyse.</p>}
+    {job?.technical_status === "completed" && job.scientific_status === "unavailable" && <p className="notice" role="status">Le traitement technique est terminé, mais les observations ne permettent pas de produire des résultats scientifiques pour cette période.</p>}
+    {historyError && <p className="notice" role="status">{historyError}</p>}
+    {history && history.total === 0 && <p className="small muted">Aucune analyse Prithvi enregistrée pour cette parcelle.</p>}
+    {history && history.total > 0 && <div className="field" style={{ marginTop: 18 }}><label htmlFor="prithvi-history">Analyses précédentes ({history.total})</label><select id="prithvi-history" className="select" value={job?.analysis_id || ""} onChange={e => { if (e.target.value) void selectHistoryAnalysis(e.target.value); }}><option value="">Choisir une analyse enregistrée</option>{history.items.map(item => <option key={item.analysis_id} value={item.analysis_id}>{new Date(item.created_at).toLocaleDateString("fr-FR")} · {farmerStatus(item.submission_status)} · {farmerStatus(item.technical_status)}</option>)}</select><div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 8 }}><button className="btn btn-sm" type="button" disabled={page <= 1} onClick={() => void refreshHistory(page - 1)}>Précédente</button><span className="small muted">Page {history.page} / {Math.max(1, history.total_pages)}</span><button className="btn btn-sm" type="button" disabled={page >= history.total_pages} onClick={() => void refreshHistory(page + 1)}>Suivante</button></div></div>}
+    {pollError && job && <p className="notice" role="status">Connexion interrompue temporairement. Le dernier état enregistré est conservé. <button className="btn btn-sm" type="button" onClick={() => { setPollError(false); setJob({ ...job }); }}>Reprendre le suivi</button></p>}
+    {job && <p>{new Date(job.created_at).toLocaleString("fr")} · dur\u00e9e {job.execution_duration_seconds == null ? "indisponible" : `${job.execution_duration_seconds.toFixed(1)} s`} · {job.geometry_staleness === "stale" ? "Le contour a chang\u00e9 depuis cette analyse" : "Contour enregistr\u00e9"}</p>}
+    {job && ["unknown", "not_transmitted"].includes(job.submission_status) && <button className="btn" onClick={async () => { try { setJob(await reconcilePrithviAnalysis(token, plotId, job.analysis_id)); } catch (e) { setError(e instanceof Error ? e.message : "Réconciliation impossible"); } }}>Réconcilier explicitement</button>}
+    {report && <FarmerPrithviReport report={report} spectralXai={spectralXai} stale={job?.geometry_staleness === "stale"} truncated={Boolean(job?.acquisition_selection_truncated)} onExtendPeriod={onExtendPeriod} />}
+    {job?.technical_status === "completed" && job.scientific_status !== "unavailable" && <button className="btn btn-primary" type="button" disabled={pdfBusy} onClick={async () => { setPdfBusy(true); setError(""); try { await downloadAuthenticatedArtifact(token, `/plots/${encodeURIComponent(plotId)}/prithvi-analyses/${encodeURIComponent(job.analysis_id)}/report/pdf`, `Qatra_Rapport_${plotId}_${new Date().toISOString().slice(0, 10)}.pdf`, "application/pdf"); } catch { setError("Le rapport n’a pas pu être téléchargé. Veuillez réessayer."); } finally { setPdfBusy(false); } }}>{pdfBusy ? <LoaderCircle size={16} className="spin" /> : <ArrowDownToLine size={16} />}{pdfBusy ? "Préparation du rapport…" : "Télécharger mon rapport PDF"}</button>}
+    {report && <details className="satellite-expert-section">
+      <summary>D&#233;tails scientifiques</summary>
+      <p>Cette vue pr&#233;sente les r&#233;sultats enregistr&#233;s de cette analyse. Les panneaux ne remplacent pas la carte g&#233;ographique.</p>
+      <h3>Visualisation scientifique &#224; neuf panneaux</h3>
+      {advancedVisualization ? <figure className="satellite-scientific-figure">
+        <img src={advancedVisualization} alt={`Visualisation scientifique pour ${plotId}, dates ${report.acquisition_dates?.[0] || "indisponibles"} au ${report.target_date || report.acquisition_dates?.at(-1) || "indisponible"}`} />
+        <figcaption>Images et cartes de cette analyse. {report.acquisition_dates?.length || 0} dates utilis&#233;es, du {report.acquisition_dates?.[0] || "indisponible"} au {report.target_date || report.acquisition_dates?.at(-1) || "indisponible"}. La planche conserve ses coordonn&#233;es scientifiques et n&#8217;est pas une couche g&#233;ographique interactive.</figcaption>
+        <div className="satellite-expert-downloads"><button className="btn btn-sm" type="button" onClick={() => setScientificFullscreen(true)}>Agrandir</button><button className="btn btn-sm" type="button" onClick={() => void downloadAuthenticatedArtifact(token, `/plots/${encodeURIComponent(plotId)}/prithvi-analyses/${encodeURIComponent(job!.analysis_id)}/artifacts/advanced_satellite_analysis`, `Qatra_${plotId}_visualisation_scientifique.png`, "image/png").catch(() => setError("Le telechargement a echoue. Veuillez reessayer."))}>T&#233;l&#233;charger la planche</button></div>
+      </figure> : <p className="satellite-layer-missing">La visualisation enregistr&#233;e n&#8217;est pas disponible. Aucune autre parcelle n&#8217;est utilis&#233;e en remplacement.</p>}
+      {spectralChart && <figure><img src={spectralChart} alt="Graphique de sensibilit&#233; sign&#233;e du mod&#232;le" style={{ maxWidth: "100%", height: "auto" }} /><figcaption>Cette comparaison d&#8217;informations d&#233;crit la sensibilit&#233; du mod&#232;le. Elle ne d&#233;montre ni une cause ni un diagnostic agricole.</figcaption></figure>}
+      <button className="btn btn-sm" type="button" onClick={() => { const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" })); const link = document.createElement("a"); link.href = url; link.download = `qatra-prithvi-${job?.analysis_id}-report.json`; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); }}>Rapport scientifique JSON</button>
+      {([ ["json", "Explications et donnees JSON"], ["maps", "Cartes geographiques GeoTIFF"], ["visuals", "Visualisations scientifiques"], ["xai", "Explications XAI"] ] as const).map(([group, label]) => <section key={group}><h4>{label}</h4>{artifacts.filter(item => TECHNICAL_ARTIFACTS[item.artifact_id]?.group === group).map(item => <button key={item.artifact_id} className="btn btn-sm" type="button" onClick={() => void downloadAuthenticatedArtifact(token, item.retrieval_url, `Qatra_${plotId}_${item.artifact_id}.${item.media_type === "image/png" ? "png" : item.media_type === "application/json" ? "json" : "tif"}`, item.media_type).catch(() => setError("Le telechargement a echoue. Veuillez reessayer."))}>{TECHNICAL_ARTIFACTS[item.artifact_id].label}</button>)}</section>)}
+      {scientificFullscreen && advancedVisualization && <dialog className="satellite-scientific-dialog" open aria-label="Visualisation scientifique agrandie"><button className="btn btn-sm" type="button" onClick={() => setScientificFullscreen(false)}>Fermer</button><img src={advancedVisualization} alt="Visualisation scientifique agrandie" /></dialog>}
+    </details>}
+    {report && <section className="satellite-result-gallery" aria-label="Cartes des observations">
+      <h3>Cartes des observations</h3>
+      <p>Choisissez une carte pour l&#8217;afficher sur la carte principale avec le contour de la parcelle.</p>
+      <div className="satellite-result-gallery-grid">
+        {[{ id: "ndvi_anomaly_zscore", title: "Evolution vegetation", detail: "Ecart par rapport aux observations historiques", date: report.target_date }, { id: "ndmi_anomaly_zscore", title: "Evolution de l\u2019humidit\u00e9 apparente", detail: "Signal spectral de la v\u00e9g\u00e9tation et de la surface", date: report.target_date }, { id: "change_map", title: "Changements entre observations", detail: "Variation dans le contexte observ&#233;", date: report.target_date }, { id: "prithvi_anomaly_mask", title: "Changements inhabituels", detail: "Zones valides, signaux inhabituels et informations manquantes", date: report.target_date }].map(layer => {
+          const available = artifacts.some(item => item.artifact_id === layer.id && item.media_type === "image/tiff");
+          return <button className="satellite-result-card" type="button" key={layer.id} disabled={!available || rasterBusy} aria-pressed={selectedRaster === layer.id} onClick={() => void showRaster(layer.id)}>
+            <strong>{layer.title}</strong><span>{layer.detail}</span><small>{layer.date ? `Photo satellite : ${layer.date}` : "Date indisponible"}</small>{!available && <em>Carte non disponible pour cette analyse</em>}
+          </button>;
+        })}
+        <div className="satellite-result-card satellite-result-card-unavailable"><strong>Photo satellite initiale</strong><span>Visible dans la planche scientifique enregistr&#233;e.</span><small>Pas de couche g&#233;ographique s&#233;par&#233;e disponible.</small></div>
+        <div className="satellite-result-card satellite-result-card-unavailable"><strong>Photo satellite la plus r&#233;cente</strong><span>Visible dans la planche scientifique enregistr&#233;e.</span><small>Pas de couche g&#233;ographique s&#233;par&#233;e disponible.</small></div>
+      </div>
+      {rasterBusy && <p role="status">Pr&#233;paration de la carte g&#233;or&#233;f&#233;renc&#233;e&#8230;</p>}
+      {selectedRaster && <><p className="small muted">R&#233;solution native d&#8217;environ 480 m : chaque carr&#233; repr&#233;sente une grande zone autour du champ et peut couvrir plusieurs parcelles. Les signaux contextuels ne sont pas d&#233;coup&#233;s artificiellement &#224; la parcelle.</p>{selectedRaster === "prithvi_anomaly_mask" && <div className="satellite-trend-legend"><span><i style={{ background: "#34915b" }} />Zone valide sans signal inhabituel</span><span><i style={{ background: "#d64541" }} />Changement inhabituel</span><span><i style={{ background: "repeating-conic-gradient(#c9d1d9 0 25%, transparent 0 50%) 50% / 8px 8px", border: "1px solid #aeb8c2" }} />Informations manquantes</span></div>}</>}
+      {!artifacts.some(item => item.media_type === "image/tiff" && FARMER_MAP_LAYERS.has(item.artifact_id)) && <p className="notice">Aucune couche g&#233;ographique exploitable n&#8217;est disponible. Cela ne signifie pas qu&#8217;aucun changement inhabituel n&#8217;a &#233;t&#233; d&#233;tect&#233;.</p>}
+    </section>}
+
+  </section>;
+}
+
+function FarmerPrithviReport({ report, spectralXai, stale, truncated, onExtendPeriod }: { report: Record<string, any>; spectralXai: Record<string, any> | null; stale: boolean; truncated: boolean; onExtendPeriod: () => void }) {
+  const location = report.anomaly_location_summary as { total_anomalies?: number | null; intersecting_parcel?: number; surrounding_context?: number; geographically_unresolved?: number; accounting_complete?: boolean } | undefined;
+  const intersects = location?.intersecting_parcel;
+  const contextOnly = location?.surrounding_context;
+  const unresolved = location?.geographically_unresolved;
+  const insufficientHistory = ["insufficient_historical_references", "insufficient_reference_acquisitions"].includes(report.anomaly_detection?.reason);
+  return <div>
+    <h3>Ce que montrent les observations</h3>
+    <p>{farmerAnalysisSummary(report)}{stale ? " Le contour a chang\u00e9 depuis le lancement; ces r\u00e9sultats d\u00e9crivent l\u2019ancien contour." : ""}</p>
+    <p>P&#233;riode demand&#233;e : {report.requested_start_date || "?"} au {report.requested_end_date || "?"}. Photos satellites r&#233;ellement utilis&#233;es : {report.acquisition_dates?.length || 0}, du {report.acquisition_dates?.[0] || "inconnue"} au {report.acquisition_dates?.at(-1) || "inconnue"}. {truncated ? "La s&#233;lection a &#233;t&#233; limit&#233;e; certaines dates peuvent manquer." : ""}</p>
+    <p>Qualit&#233; des donn&#233;es : {report.anomaly_detection?.valid_patch_pct == null ? "insuffisante ou indisponible" : `${Math.round(report.anomaly_detection.valid_patch_pct)} % des zones analysables ont une couverture suffisante`}. La r&#233;solution native est d?environ 480 m : les alertes d&#233;crivent le contexte et ne localisent pas un probl&#232;me pr&#233;cis dans la parcelle.</p>
+    {location?.accounting_complete && (intersects || contextOnly || unresolved) && <p>{intersects} zone(s) inhabituelle(s) recouvrent une partie du contour, {contextOnly} se trouvent uniquement autour et {unresolved} ne peuvent pas &#234;tre localis&#233;es. Chaque zone couvre environ 480 m et peut inclure plusieurs parcelles; un recouvrement ne constitue pas un diagnostic pr&#233;cis de votre champ.</p>}
+    {location && !location.accounting_complete && <p>La position de certaines zones inhabituelles n?est pas disponible. Le total d&#233;tect&#233; reste {location.total_anomalies ?? "indisponible"}; les emplacements manquants ne sont pas compt&#233;s comme z&#233;ro.</p>}
+    {insufficientHistory && <div className="notice"><span>Il faut au moins 8 observations historiques valides pour rechercher les anomalies. La p&#233;riode choisie n?en fournit pas assez; les seuils de qualit&#233; restent inchang&#233;s.</span><button className="btn btn-sm" type="button" onClick={onExtendPeriod}>Proposer une p&#233;riode plus longue</button></div>}
+    {report.anomaly_detection?.anomalous_patches > 0 && !report.artifact_urls?.prithvi_anomaly_mask && <p className="notice">La carte des anomalies n?est pas disponible. Son absence ne signifie pas qu?aucun changement inhabituel n&#8217;a &#233;t&#233; d&#233;tect&#233;.</p>}
+    {(report.missing_data_reasons || []).length > 0 && <p className="notice">Certaines informations manquent : {report.missing_data_reasons.join(", ")}.</p>}
+  </div>;
 }
 
 function Trend({ acquisitions }: { acquisitions: SatelliteAcquisition[] }) {
@@ -792,11 +1108,11 @@ function Trend({ acquisitions }: { acquisitions: SatelliteAcquisition[] }) {
       <div className="satellite-trend-legend">
         <span>
           <i style={{ background: "#2e7d4f" }} />
-          NDVI · Végétation
+          Végétation
         </span>
         <span>
           <i style={{ background: "#1f6fd6" }} />
-          NDMI · Humidité
+          Humidité apparente
         </span>
       </div>
       <svg
@@ -804,7 +1120,7 @@ function Trend({ acquisitions }: { acquisitions: SatelliteAcquisition[] }) {
         className="satellite-trend"
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label={`Évolution des indices NDVI et NDMI sur ${acquisitions.length} acquisitions entre ${displayDate(acquisitions[0].observed_at)} et ${displayDate(acquisitions[acquisitions.length - 1].observed_at)}`}
+        aria-label={`Évolution de la végétation et de l’humidité apparente sur ${acquisitions.length} observations entre ${displayDate(acquisitions[0].observed_at)} et ${displayDate(acquisitions[acquisitions.length - 1].observed_at)}`}
       >
         {[-1, 0, 1].map((value) => (
           <g key={value}>

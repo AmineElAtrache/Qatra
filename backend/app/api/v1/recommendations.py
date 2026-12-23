@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException
+import asyncio
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_farmer
@@ -9,6 +11,7 @@ from app.services import notification
 from app.services.explain import save_last_stored_state, with_satellite_analysis
 from app.services.orchestrator import run_recommendation
 from app.services.season import plot_season
+from app.services.land_suitability import assess_plot_suitability, require_suitable_for_analysis
 
 router = APIRouter()
 
@@ -18,12 +21,15 @@ async def create_recommendation(
     public_id: str,
     db: Session = Depends(get_db),
     farmer: Farmer = Depends(get_current_farmer),
+    confirm_uncertain_suitability: bool = Query(default=False),
 ) -> dict:
     plot = db.query(Plot).filter(Plot.public_id == public_id, Plot.owner_id == farmer.id).first()
     if not plot:
         raise HTTPException(status_code=404, detail="Plot not found")
 
     geojson = parse_plot_geom(plot.geom)
+    suitability = await asyncio.to_thread(assess_plot_suitability, geojson)
+    require_suitable_for_analysis(suitability, confirmed_uncertain=confirm_uncertain_suitability)
     center = centroid_lon_lat(geojson)
     lon = center[0] if center else None
     lat = center[1] if center else None

@@ -49,6 +49,7 @@ def test_clean_migrations_seed_daily_and_downgrade(monkeypatch):
         assert kwargs["geojson"] == default_ma001_geojson()
         return {"engine_version": "integration", "status": "needs_check", "texts": {"fr": "Check"}}
     monkeypatch.setattr(daily, "run_recommendation", recommendation)
+    monkeypatch.setattr(daily, "assess_plot_suitability", lambda geometry: {"status": "compatible"})
     monkeypatch.setattr(daily.notification, "notify_farmer", AsyncMock(return_value={"channel": "web", "delivered": False}))
     result = asyncio.run(daily.run_once())
     assert result == {"enqueued": 1, "processed": 1, "failed": [], "skipped": 0, "remaining": 0}

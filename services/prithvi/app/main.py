@@ -16,7 +16,7 @@ from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Any, Callable, Literal, Mapping
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 import rasterio
 from rasterio.windows import Window
@@ -29,9 +29,12 @@ from .feature_extractor import PrithviFeatureExtractor
 from .schemas import (
     AnalysisJobAccepted, AnalysisJobRecord, AnalysisRequest, ArtifactCatalogItem,
     ArtifactCatalogResponse, ArtifactManifestEntry, HealthResponse, ModelInfoResponse,
-    ReadyResponse, ScientificReportResponse,
+    ReadyResponse, ScientificReportResponse, IdempotencyLookupResponse,
 )
-from .job_manager import AnalysisJobManager, JobManagerStopping, JobPersistenceError, JobQueueFull
+from .job_manager import (
+    AnalysisJobManager, IdempotencyConflict, JobManagerStopping,
+    JobPersistenceError, JobQueueFull, normalize_idempotency_key,
+)
 
 logger = logging.getLogger("qatra.prithvi.service")
 LifecycleState = Literal["initializing", "ready", "failed", "stopping"]
@@ -50,10 +53,21 @@ _ARTIFACTS = {
     "anomaly_comparison": ("comparison/anomaly_comparison.tif", "Anomaly comparison", "comparison_map", "image/tiff"),
     "advanced_satellite_analysis": ("advanced_satellite_analysis.png", "Advanced satellite analysis", "visualization", "image/png"),
     "anomaly_explanation": ("explanation/anomaly_explanation.json", "Anomaly evidence", "anomaly_evidence", "application/json"),
+    "prithvi_spectral_influence": ("explanation/spectral_xai.json", "Spectral band sensitivity", "anomaly_evidence", "application/json"),
+    "prithvi_spectral_influence_plot": ("explanation/spectral_xai.png", "Spectral band sensitivity chart", "visualization", "image/png"),
 }
 _ARTIFACTS_BY_PATH = {entry[0]: (key, *entry[1:]) for key, entry in _ARTIFACTS.items()}
 _LEGITIMATE_UNAVAILABLE_REASONS = {"no_scenes_found", "no_eligible_scenes"}
 _MAX_REPORT_BYTES = 32 * 1024 * 1024
+
+
+def _anomaly_mask_preview_rgba(values, valid):
+    """Farmer map colors: valid normal, anomaly, and transparent nodata."""
+    import numpy as np
+    rgba = np.zeros((*values.shape, 4), dtype=np.uint8)
+    rgba[valid & (values <= 0)] = (52, 145, 91, 105)
+    rgba[valid & (values > 0)] = (214, 69, 65, 205)
+    return rgba
 
 
 def _production_acquirer(analysis_config_path: Path) -> Callable[..., dict]:
@@ -519,21 +533,38 @@ def create_app(
         return _model_metadata(state)
 
     @application.post("/internal/v1/analyses", response_model=AnalysisJobAccepted, status_code=202)
-    async def submit_analysis(req: AnalysisRequest, request: Request) -> AnalysisJobAccepted:
+    async def submit_analysis(
+        req: AnalysisRequest,
+        request: Request,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> AnalysisJobAccepted:
         state: ServiceRuntime = request.app.state.runtime
         manager = state.job_manager
-        if state.lifecycle != "ready" or manager is None or not manager.accepting:
+        if manager is None:
             raise HTTPException(status_code=503, detail="service_unavailable")
         try:
+            normalized_key = normalize_idempotency_key(idempotency_key) if idempotency_key is not None else None
             validate_plot_id(req.plot_id)
             validate_geometry(req.geometry)
             validate_date_range(req.start_date, req.end_date)
             for threshold in (req.min_parcel_valid_pct, req.min_context_valid_pct):
                 if not math.isfinite(threshold) or not 0 < threshold <= 100:
                     raise ValueError("invalid_quality_threshold")
-            record = await manager.submit(req)
+            if normalized_key is not None:
+                existing = manager.find_matching_idempotent_request(normalized_key, req)
+                if existing is not None:
+                    return AnalysisJobAccepted(
+                        analysis_id=existing.analysis_id,
+                        technical_status="queued",
+                        status_url=f"/internal/v1/analyses/{existing.analysis_id}",
+                    )
+            if state.lifecycle != "ready" or not manager.accepting:
+                raise JobManagerStopping()
+            record = await manager.submit(req, normalized_key)
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=422, detail="invalid_analysis_request") from exc
+        except IdempotencyConflict as exc:
+            raise HTTPException(status_code=409, detail="idempotency_key_conflict") from exc
         except JobQueueFull as exc:
             raise HTTPException(status_code=429, detail="analysis_queue_full") from exc
         except (JobManagerStopping, JobPersistenceError) as exc:
@@ -542,6 +573,28 @@ def create_app(
             analysis_id=record.analysis_id,
             technical_status="queued",
             status_url=f"/internal/v1/analyses/{record.analysis_id}",
+        )
+
+    @application.get(
+        "/internal/v1/analyses/by-idempotency-key/{key}",
+        response_model=IdempotencyLookupResponse,
+    )
+    def get_by_idempotency_key(key: str, request: Request) -> IdempotencyLookupResponse:
+        manager: AnalysisJobManager | None = request.app.state.runtime.job_manager
+        if manager is None:
+            raise HTTPException(status_code=503, detail="service_unavailable")
+        try:
+            normalized = normalize_idempotency_key(key)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="invalid_idempotency_key") from exc
+        found = manager.lookup_by_idempotency_key(normalized)
+        if found is None:
+            raise HTTPException(status_code=404, detail="idempotency_key_not_found")
+        fingerprint, job = found
+        return IdempotencyLookupResponse(
+            idempotency_key=normalized,
+            request_fingerprint=fingerprint,
+            job=job,
         )
 
     @application.get("/internal/v1/analyses/{analysis_id}", response_model=AnalysisJobRecord)
@@ -603,6 +656,90 @@ def create_app(
             filename=Path(relative).name,
             headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
         )
+
+    @application.get("/internal/v1/analyses/{analysis_id}/artifacts/{artifact_id}/preview")
+    def get_analysis_raster_preview(analysis_id: str, artifact_id: str, request: Request):
+        """Create a small EPSG:4326 transparent PNG for Leaflet from an allowlisted TIFF."""
+        from io import BytesIO
+        import numpy as np
+        import rasterio
+        from rasterio.enums import Resampling
+        from rasterio.warp import calculate_default_transform, reproject, transform_bounds
+        from matplotlib import colormaps
+        from matplotlib.colors import Normalize
+        from PIL import Image
+        from starlette.responses import Response
+
+        if artifact_id not in {"change_map", "prithvi_anomaly_zscore", "prithvi_anomaly_mask",
+                               "anomaly_quality_class", "anomaly_patch_coverage", "neighborhood_quality",
+                               "ndvi_anomaly_zscore", "ndmi_anomaly_zscore", "anomaly_comparison"}:
+            raise HTTPException(status_code=404, detail="artifact_not_found")
+        record, manager = completed_job(analysis_id, request)
+        payload, output = _load_completed_report(manager, record)
+        spec = _ARTIFACTS[artifact_id]
+        entry = next((item for item in payload["artifact_manifest"] if item["artifact_id"] == spec[0]), None)
+        if output is None or entry is None:
+            raise HTTPException(status_code=404, detail="artifact_not_found")
+        try:
+            path = _verified_output_file(output, spec[0], expected_size=entry["size_bytes"])
+            with rasterio.open(path) as source:
+                if source.crs is None or source.count != 1:
+                    raise ValueError("invalid raster grid")
+                expected_spatial = payload.get("spatial") if isinstance(payload.get("spatial"), dict) else {}
+                expected_bounds = expected_spatial.get("bounds")
+                expected_crs = expected_spatial.get("crs")
+                if (isinstance(expected_bounds, list) and len(expected_bounds) == 4
+                        and isinstance(expected_crs, str)):
+                    if any(not isinstance(value, (int, float)) or not np.isfinite(value) for value in expected_bounds):
+                        raise ValueError("invalid_analysis_context_bounds")
+                    context_bounds = transform_bounds(expected_crs, source.crs, *expected_bounds, densify_pts=21)
+                    left, bottom, right, top = source.bounds
+                    c_left, c_bottom, c_right, c_top = context_bounds
+                    if right < c_left or c_right < left or top < c_bottom or c_top < bottom:
+                        raise ValueError("raster_outside_analysis_context")
+                width, height = min(source.width, 1024), min(source.height, 1024)
+                transform, out_width, out_height = calculate_default_transform(
+                    source.crs, "EPSG:4326", source.width, source.height, *source.bounds,
+                    dst_width=width, dst_height=height,
+                )
+                if out_width < 1 or out_height < 1 or transform.a <= 0 or transform.e >= 0:
+                    raise ValueError("invalid_geographic_orientation")
+                values = np.full((out_height, out_width), np.nan, dtype=np.float32)
+                reproject(source=rasterio.band(source, 1), destination=values,
+                          src_transform=source.transform, src_crs=source.crs,
+                          dst_transform=transform, dst_crs="EPSG:4326",
+                          src_nodata=source.nodata, dst_nodata=np.nan,
+                          resampling=Resampling.nearest)
+                valid = np.isfinite(values)
+                if artifact_id == "prithvi_anomaly_mask":
+                    rgba = _anomaly_mask_preview_rgba(values, valid)
+                else:
+                    if not valid.any():
+                        raise ValueError("empty raster")
+                    low, high = np.nanpercentile(values[valid], [5, 95])
+                    if not np.isfinite(low) or not np.isfinite(high) or low == high:
+                        high = low + 1
+                    palette = "RdYlBu_r" if artifact_id in {"change_map", "ndvi_anomaly_zscore", "ndmi_anomaly_zscore"} else "magma" if artifact_id == "prithvi_anomaly_zscore" else "viridis"
+                    rgba = (colormaps[palette](Normalize(float(low), float(high), clip=True)(np.nan_to_num(values)), bytes=True)).astype(np.uint8)
+                    rgba[~valid, 3] = 0
+                image = Image.fromarray(rgba, mode="RGBA")
+                buffer = BytesIO(); image.save(buffer, format="PNG", optimize=True)
+                corners = [transform * pixel for pixel in ((0, 0), (out_width, 0), (0, out_height), (out_width, out_height))]
+                bounds = [float(min(point[0] for point in corners)), float(min(point[1] for point in corners)),
+                          float(max(point[0] for point in corners)), float(max(point[1] for point in corners))]
+                west, south, east, north = bounds
+                if not all(np.isfinite(value) for value in bounds) or not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
+                    raise ValueError("invalid_geographic_bounds")
+            observed = payload.get("target_date") or ""
+            return Response(buffer.getvalue(), media_type="image/png", headers={
+                "X-Qatra-Raster-Bounds": json.dumps(bounds, separators=(",", ":")),
+                "X-Qatra-Observed-At": str(observed), "X-Qatra-Raster-CRS": "EPSG:4326",
+                "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+            })
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=502, detail="artifact_invalid") from None
 
     # No in-repository callers use the synchronous route. Retire it so callers
     # cannot bypass queue admission or execute inference outside the sole worker.

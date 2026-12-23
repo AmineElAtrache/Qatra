@@ -15,7 +15,7 @@ from rasterio.transform import from_origin
 from PIL import Image
 
 from app import main as service
-from app.job_manager import AnalysisJobManager, JobQueueFull
+from app.job_manager import AnalysisJobManager, IdempotencyConflict, JobPersistenceError, JobQueueFull
 from app.main import ServiceSettings, _configure_application_logging, create_app
 from app.schemas import AnalysisJobRecord, AnalysisRequest
 
@@ -640,6 +640,176 @@ def test_restart_marks_queued_and_running_interrupted_but_preserves_completed(tm
         assert all(r.safe_error_code == "service_restarted" for r in recovered._jobs.values() if r.technical_status == "interrupted")
         assert recovered.get(original_ids["completed"]).technical_status == "completed"
         assert recovered.get(original_ids["queued"]).technical_status == "interrupted"
+
+    asyncio.run(exercise())
+
+
+def test_idempotency_key_replay_conflict_lookup_and_restart_recovery(tmp_path):
+    key = uuid.uuid4()
+    app = create_app(settings=settings_for(tmp_path, max_pending=1), model_loader=lambda _: MODEL)
+
+    async def exercise():
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                payload = request().model_dump(mode="json")
+                first = await client.post("/internal/v1/analyses", json=payload, headers={"Idempotency-Key": str(key)})
+                replay = await client.post("/internal/v1/analyses", json=payload, headers={"Idempotency-Key": str(key)})
+                assert first.status_code == replay.status_code == 202
+                assert first.json()["analysis_id"] == replay.json()["analysis_id"]
+                assert len(app.state.job_manager._jobs) == 1
+                changed = request("DIFFERENT-PLOT").model_dump(mode="json")
+                conflict = await client.post("/internal/v1/analyses", json=changed, headers={"Idempotency-Key": str(key)})
+                assert conflict.status_code == 409
+                found = await client.get(f"/internal/v1/analyses/by-idempotency-key/{key}")
+                assert found.status_code == 200
+                assert found.json()["idempotency_key"] == str(key)
+                assert found.json()["job"]["analysis_id"] == first.json()["analysis_id"]
+                assert len(found.json()["request_fingerprint"]) == 64
+                assert (await client.get(f"/internal/v1/analyses/by-idempotency-key/{uuid.uuid4()}")).status_code == 404
+                assert (await client.get("/internal/v1/analyses/by-idempotency-key/not-a-uuid")).status_code == 422
+
+        recovered_app = create_app(settings=settings_for(tmp_path, max_pending=1), model_loader=lambda _: MODEL)
+        async with recovered_app.router.lifespan_context(recovered_app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=recovered_app), base_url="http://test") as client:
+                replay = await client.post(
+                    "/internal/v1/analyses", json=payload, headers={"Idempotency-Key": str(key)}
+                )
+                assert replay.status_code == 202
+                assert replay.json()["analysis_id"] == first.json()["analysis_id"]
+                assert len(recovered_app.state.job_manager._jobs) == 1
+
+    asyncio.run(exercise())
+
+
+def test_concurrent_identical_keyed_submissions_enqueue_one_job(tmp_path):
+    app = create_app(settings=settings_for(tmp_path, max_pending=3), model_loader=lambda _: MODEL)
+    key = str(uuid.uuid4())
+
+    async def exercise():
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                responses = await asyncio.gather(*[
+                    client.post("/internal/v1/analyses", json=request().model_dump(mode="json"),
+                                headers={"Idempotency-Key": key})
+                    for _ in range(8)
+                ])
+                assert all(response.status_code == 202 for response in responses)
+                assert len({response.json()["analysis_id"] for response in responses}) == 1
+                assert len(app.state.job_manager._jobs) == 1
+
+    asyncio.run(exercise())
+
+
+def test_unkeyed_submissions_remain_independent(tmp_path):
+    app = create_app(settings=settings_for(tmp_path, max_pending=3), model_loader=lambda _: MODEL)
+
+    async def exercise():
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                first = await client.post("/internal/v1/analyses", json=request().model_dump(mode="json"))
+                second = await client.post("/internal/v1/analyses", json=request().model_dump(mode="json"))
+                assert first.status_code == second.status_code == 202
+                assert first.json()["analysis_id"] != second.json()["analysis_id"]
+
+    asyncio.run(exercise())
+
+
+def test_duplicate_key_is_returned_even_when_queue_is_full(tmp_path):
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_acquirer(*args, **kwargs):
+        entered.set()
+        release.wait(3)
+        return simple_acquirer(*args, **kwargs)
+
+    app = create_app(
+        settings=settings_for(tmp_path, max_pending=1), model_loader=lambda _: MODEL,
+        job_acquirer=blocking_acquirer,
+    )
+    key = str(uuid.uuid4())
+
+    async def exercise():
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                payload = request().model_dump(mode="json")
+                first = await client.post("/internal/v1/analyses", json=payload, headers={"Idempotency-Key": key})
+                assert first.status_code == 202
+                assert await asyncio.to_thread(entered.wait, 2)
+
+                # max_pending excludes the active worker. With capacity one,
+                # accept one additional distinct job before checking rejection.
+                pending = await client.post("/internal/v1/analyses", json=request("PENDING").model_dump(mode="json"))
+                assert pending.status_code == 202
+                manager = app.state.job_manager
+                assert manager._queue.qsize() == 1
+                assert len(manager._jobs) == 2
+
+                other = await client.post("/internal/v1/analyses", json=request("OTHER").model_dump(mode="json"))
+                assert other.status_code == 429
+                assert len(manager._jobs) == 2
+                assert manager._queue.qsize() == 1
+
+                duplicate = await client.post("/internal/v1/analyses", json=payload, headers={"Idempotency-Key": key})
+                assert duplicate.status_code == 202
+                assert duplicate.json()["analysis_id"] == first.json()["analysis_id"]
+                assert manager._queue.qsize() == 1
+                assert len(manager._jobs) == 2
+                durable_jobs = list(manager.jobs_root.glob("*/job.json"))
+                assert len(durable_jobs) == 2
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        release.set()
+
+
+def test_persistence_failure_never_registers_or_acknowledges_keyed_job(tmp_path, monkeypatch):
+    app = create_app(settings=settings_for(tmp_path), model_loader=lambda _: MODEL)
+    key = str(uuid.uuid4())
+
+    async def exercise():
+        async with app.router.lifespan_context(app):
+            manager = app.state.job_manager
+
+            async def fail(_record):
+                raise JobPersistenceError()
+
+            monkeypatch.setattr(manager, "_persist", fail)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.post(
+                    "/internal/v1/analyses", json=request().model_dump(mode="json"),
+                    headers={"Idempotency-Key": key},
+                )
+                assert response.status_code == 503
+                assert manager.lookup_by_idempotency_key(key) is None
+                assert manager._queue.qsize() == 0
+
+    asyncio.run(exercise())
+
+
+def test_recovery_fails_closed_for_conflicting_durable_keys(tmp_path):
+    async def exercise():
+        original = AnalysisJobManager(
+            tmp_path / "data", max_pending=3, acquirer=simple_acquirer,
+            analysis_runner=simple_runner, analysis_config_path=tmp_path / "analysis.json",
+        )
+        key = str(uuid.uuid4())
+        fingerprint = "a" * 64
+        for _ in range(2):
+            record = AnalysisJobRecord(
+                analysis_id=uuid.uuid4(), plot_id="P", technical_status="completed",
+                current_stage="completed", created_at=datetime.now(timezone.utc),
+            )
+            job_id = str(record.analysis_id)
+            original._job_idempotency[job_id] = (key, fingerprint)
+            await original._persist(record)
+        recovered = AnalysisJobManager(
+            tmp_path / "data", max_pending=3, acquirer=simple_acquirer,
+            analysis_runner=simple_runner, analysis_config_path=tmp_path / "analysis.json",
+        )
+        with pytest.raises(JobPersistenceError):
+            await recovered.recover()
 
     asyncio.run(exercise())
 

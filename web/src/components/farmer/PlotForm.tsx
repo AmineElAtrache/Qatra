@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CircleAlert, Droplets, LoaderCircle, PenLine, Waves, X } from "lucide-react";
+import { CircleAlert, Droplets, LoaderCircle, PenLine, Sprout, Waves, X } from "lucide-react";
 import { METHODS, STAGES } from "@/lib/labels";
 import { MAX_PLOT_HA, MIN_PLOT_HA } from "@/lib/geo";
 import type { PlotCreate } from "@/lib/types";
@@ -57,6 +57,12 @@ export default function PlotForm({
           <X size={16} />
         </button>
       </div>
+
+      <div className="notice" role="note" style={{ marginBottom: 14 }}>
+        <Sprout size={18} />
+        <span>Qatra vérifie des observations récentes de couverture du sol pour repérer les contours surtout bâtis ou en eau. Vergers, sols nus, jachères et végétation saisonnière restent possibles. Une vérification incertaine demande votre confirmation. Aucune ancienne parcelle ni analyse n’est supprimée.</span>
+      </div>
+      {!editing && publicId.trim().toUpperCase() === "MA-001" && <p className="small muted">MA-001 est une démonstration urbaine et ne représente pas une exploitation agricole.</p>}
 
       <form
         onSubmit={(e) => {

@@ -1219,6 +1219,13 @@ textarea {
 .satellite-page input[type=date], .satellite-page select { border: 1px solid var(--line); background: white; border-radius: 9px; min-height: 44px; padding: 9px 12px; color: var(--ink); font-size: .9rem; min-width: 0; }
 .satellite-plot-select { min-width: 180px; }
 .satellite-period { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 16px; padding: 18px 22px; background: white; border: 1px solid var(--line); border-radius: var(--radius-m); margin-bottom: 22px; }
+.satellite-period { display: grid; grid-template-columns: minmax(220px, 1fr) auto; align-items: end; gap: 12px 18px; padding: 12px 16px; }
+.satellite-period-select { min-width: 230px; }
+.satellite-period-select > span { display: flex; align-items: center; gap: 7px; }
+.satellite-period-select svg { color: var(--leaf); }
+.satellite-period > .satellite-period-select select { min-height: 40px; }
+.satellite-period > label:not(.satellite-period-select) { min-width: 150px; }
+.satellite-period > .btn { min-height: 40px; white-space: nowrap; }
 .satellite-period-label { display: flex; align-items: center; gap: 12px; margin-right: auto; align-self: center; }
 .satellite-period-label svg { color: var(--leaf); }
 .satellite-period-label strong, .satellite-period-label span { display: block; }
@@ -1271,8 +1278,8 @@ textarea {
 .satellite-status > svg { flex-shrink: 0; color: var(--amber); }
 .satellite-status ul { padding-left: 18px; margin-bottom: 0; }
 .satellite-status li + li { margin-top: 5px; }
-.satellite-timeline { margin-top: 22px; padding: 26px; }
-.satellite-trend { display: block; width: 100%; height: 190px; margin: 12px 0 20px; }
+.satellite-timeline { margin-top: 16px; padding: 18px; }
+.satellite-trend { display: block; width: 100%; height: 132px; margin: 6px 0 10px; }
 .satellite-trend-legend { display: flex; flex-wrap: wrap; gap: 20px; font-size: .76rem; color: var(--ink-2); }
 .satellite-trend-legend span { display: inline-flex; align-items: center; gap: 7px; }
 .satellite-trend-legend i { width: 8px; height: 8px; border-radius: 50%; }
@@ -1280,8 +1287,31 @@ textarea {
 .satellite-comparison-controls label { flex: 1; min-width: 180px; }
 .satellite-comparison-controls .btn { min-height: 44px; }
 .satellite-comparison-arrow { padding-bottom: 10px; color: var(--ink-3); }
+.satellite-expert-section { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.satellite-expert-section > summary { color: var(--ink-2); font-size: .84rem; font-weight: 650; cursor: pointer; }
+.satellite-expert-section > p, .satellite-expert-section figcaption { color: var(--ink-2); font-size: .78rem; line-height: 1.5; }
+.satellite-expert-downloads { display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0 12px; }
+.satellite-expert-section h4 { margin: 12px 0 5px; color: var(--ink); font-size: .84rem; }
+.satellite-expert-section figure { max-width: 640px; margin: 12px 0; }
+.satellite-scientific-figure { max-width: none !important; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fafbfa; }
+.satellite-scientific-figure > img { display: block; width: min(100%, 980px); height: auto; margin: 0 auto; }
+.satellite-scientific-figure .satellite-expert-downloads { justify-content: center; }
+.satellite-scientific-dialog { position: fixed; inset: 2vh 2vw; width: 96vw; max-width: none; height: 96vh; max-height: none; z-index: 1200; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: white; box-shadow: 0 12px 50px #0b1f3a55; }
+.satellite-scientific-dialog > img { display: block; width: 100%; height: calc(100% - 48px); object-fit: contain; margin-top: 8px; }
+.satellite-result-gallery { margin-top: 18px; }
+.satellite-result-gallery > h3 { margin-bottom: 4px; font-size: 1rem; }
+.satellite-result-gallery > p { margin-top: 4px; color: var(--ink-2); font-size: .8rem; }
+.satellite-result-gallery-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 9px; }
+.satellite-result-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: white; color: var(--ink); text-align: left; }
+button.satellite-result-card { cursor: pointer; }
+button.satellite-result-card:hover:not(:disabled), button.satellite-result-card[aria-pressed="true"] { border-color: var(--leaf); background: #eef6f0; }
+.satellite-result-card:disabled { opacity: .62; cursor: not-allowed; }
+.satellite-result-card strong { font-size: .84rem; }
+.satellite-result-card span, .satellite-result-card small, .satellite-result-card em { color: var(--ink-2); font-size: .72rem; line-height: 1.4; font-style: normal; }
+.satellite-result-card-unavailable { background: var(--sunken); border-style: dashed; }
 .satellite-comparison-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; padding: 20px; background: var(--sunken); border-radius: 10px; margin-top: 20px; }
 .satellite-comparison-metrics strong { font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.satellite-job-status { display: inline-flex; margin: 12px 0 0; padding: 8px 12px; border-radius: 999px; background: var(--sunken); color: var(--ink); font-size: .82rem; font-weight: 650; }
 .satellite-form-error { color: var(--clay); font-size: .8rem; width: 100%; margin: 8px 0 0; }
 .satellite-layer-missing { background: var(--sunken); color: var(--ink-2); padding: 10px; border-radius: 8px; font-size: .75rem; }
 .satellite-source { font-size: .76rem; color: var(--ink-2); margin: 22px 0; max-width: 850px; }
@@ -1293,6 +1323,8 @@ textarea {
   .satellite-page { padding-top: 22px; } .satellite-page-heading { align-items: flex-start; flex-direction: column; gap: 16px; } .satellite-plot-select { width: 100%; }
   .satellite-workspace { grid-template-columns: 1fr; } .satellite-map { height: 430px; } .satellite-sidebar { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .satellite-period-label { width: 100%; } .satellite-period > label { flex: 1; } .satellite-period > .btn { width: 100%; }
+  .satellite-period { grid-template-columns: 1fr; padding: 12px; }
+  .satellite-period > .satellite-period-select, .satellite-period > label:not(.satellite-period-select), .satellite-period > .btn { width: 100%; min-width: 0; }
   .satellite-comparison-controls label { min-width: 0; } .satellite-comparison-controls > .btn { width: 100%; }
 }
 @media (max-width: 520px) {

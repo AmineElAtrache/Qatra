@@ -1,7 +1,7 @@
 import asyncio
 import gzip
 import json
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -21,6 +21,7 @@ from app.services.prithvi_client import (
     PrithviInvalidRequest,
     PrithviInvalidResponse,
     PrithviInvalidIdentifier,
+    PrithviIdempotencyConflict,
     PrithviNotFound,
     PrithviNotReady,
     PrithviQueueFull,
@@ -434,6 +435,7 @@ def test_report_rejects_invalid_optional_date_and_pipeline_identity(field, value
 @pytest.mark.parametrize("path", [
     "change/prithvi_change_map.tif", "anomaly/anomaly_zscore.tif",
     "advanced_satellite_analysis.png", "explanation/anomaly_explanation.json",
+    "explanation/spectral_xai.json", "explanation/spectral_xai.png",
 ])
 def test_service_style_manifest_paths_are_accepted(path):
     assert PrithviArtifactManifestItem(artifact_id=path, size_bytes=10).artifact_id == path
@@ -467,6 +469,82 @@ def test_submission_timeout_is_ambiguous_and_is_not_retried():
             await client.submit_analysis(request)
         assert count == 1
         await client.aclose()
+
+    run(check())
+
+
+def test_keyed_submission_sends_normalized_idempotency_header():
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(202, json={
+            "analysis_id": str(JOB_ID), "technical_status": "queued",
+            "status_url": f"/internal/v1/analyses/{JOB_ID}",
+        })
+
+    client = client_for(handle)
+    request = PrithviAnalysisRequest(
+        plot_id="plot_1", geometry={}, start_date="2026-01-01", end_date="2026-01-02",
+    )
+
+    async def check():
+        await client.submit_analysis(request, idempotency_key=JOB_ID.hex.upper())
+        assert calls[0].headers["Idempotency-Key"] == str(JOB_ID)
+        await client.aclose()
+
+    run(check())
+
+
+def test_submission_409_has_distinct_idempotency_conflict():
+    calls = []
+    client = client_for(lambda request: (calls.append(request), httpx.Response(409))[1])
+    request = PrithviAnalysisRequest(
+        plot_id="plot_1", geometry={}, start_date="2026-01-01", end_date="2026-01-02",
+    )
+
+    async def check():
+        with pytest.raises(PrithviIdempotencyConflict):
+            await client.submit_analysis(request, idempotency_key=JOB_ID)
+        assert len(calls) == 1
+        await client.aclose()
+
+    run(check())
+
+
+def test_idempotency_lookup_validates_key_fingerprint_and_job():
+    payload = {
+        "idempotency_key": str(JOB_ID), "request_fingerprint": "a" * 64, "job": JOB,
+    }
+    requests = []
+    client = client_for(lambda request: (requests.append(request), httpx.Response(200, json=payload))[1])
+
+    async def check():
+        result = await client.get_analysis_by_idempotency_key(JOB_ID)
+        assert result.idempotency_key == JOB_ID
+        assert result.job.analysis_id == JOB_ID
+        assert requests[0].url.path == f"/internal/v1/analyses/by-idempotency-key/{JOB_ID}"
+        await client.aclose()
+
+    run(check())
+
+
+def test_idempotency_lookup_rejects_mismatched_key_and_invalid_uuid_locally():
+    requests = []
+    payload = {
+        "idempotency_key": str(uuid4()), "request_fingerprint": "a" * 64, "job": JOB,
+    }
+    client = client_for(lambda request: (requests.append(request), httpx.Response(200, json=payload))[1])
+    invalid = client_for(lambda request: pytest.fail("invalid key must fail locally"))
+
+    async def check():
+        with pytest.raises(PrithviInvalidResponse):
+            await client.get_analysis_by_idempotency_key(JOB_ID)
+        assert len(requests) == 1
+        with pytest.raises(PrithviInvalidIdentifier):
+            await invalid.get_analysis_by_idempotency_key("../../escape")
+        await client.aclose()
+        await invalid.aclose()
 
     run(check())
 
@@ -956,6 +1034,28 @@ def test_report_unavailable_and_redirect_are_not_followed():
     run(check())
 
 
+def test_raster_preview_preserves_valid_geographic_bounds_and_rejects_bad_bounds():
+    png = b"\x89PNG\r\n\x1a\npreview"
+    client = client_for(lambda req: httpx.Response(200, content=png, headers={
+        "content-type": "image/png", "X-Qatra-Raster-Bounds": "[-7.5,31.0,-7.0,31.5]",
+        "X-Qatra-Observed-At": "2026-12-01",
+    }))
+    invalid = client_for(lambda req: httpx.Response(200, content=png, headers={
+        "content-type": "image/png", "X-Qatra-Raster-Bounds": "[-7.5,31.5,-7.0,31.0]",
+    }))
+
+    async def check():
+        preview = await client.raster_preview(JOB_ID, "change_map")
+        assert preview.bounds == (-7.5, 31.0, -7.0, 31.5)
+        assert preview.observed_at == "2026-12-01"
+        with pytest.raises(PrithviInvalidResponse):
+            await invalid.raster_preview(JOB_ID, "change_map")
+        await client.aclose()
+        await invalid.aclose()
+
+    run(check())
+
+
 def test_feature_disabled_dependency_is_explicit():
     from types import SimpleNamespace
     from app.services.prithvi_client import PrithviFeatureDisabled, get_prithvi_client
@@ -979,7 +1079,8 @@ def test_lifespan_disabled_does_not_construct_transport(monkeypatch):
     monkeypatch.setattr("app.services.prithvi_client.PrithviClient.from_settings", construct)
 
     async def check():
-        async with manage_prithvi_client(SimpleNamespace(state=SimpleNamespace()), Settings(_env_file=None)) as client:
+        async with manage_prithvi_client(SimpleNamespace(state=SimpleNamespace()),
+                                         Settings(_env_file=None, prithvi_enabled=False)) as client:
             assert client is None
             pass
 

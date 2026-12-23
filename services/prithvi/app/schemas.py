@@ -90,6 +90,12 @@ class AnalysisJobRecord(BaseModel):
     report_generated: bool = False
 
 
+class IdempotencyLookupResponse(BaseModel):
+    idempotency_key: UUID
+    request_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    job: AnalysisJobRecord
+
+
 class ArtifactManifestEntry(BaseModel):
     artifact_id: str
     size_bytes: int = Field(ge=1)
@@ -118,6 +124,7 @@ class ScientificReportResponse(BaseModel):
     ndvi_ndmi_comparison: dict
     visualization: object
     anomaly_evidence: object
+    spectral_xai: dict | None = None
     artifact_manifest: list[ArtifactManifestEntry]
     missing_data_reasons: list[str]
     scientific_limitations: list[str]

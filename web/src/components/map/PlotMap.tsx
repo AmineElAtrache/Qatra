@@ -34,6 +34,7 @@ const MOROCCO: [number, number] = [31.8, -7.1];
 type Props = {
   plots: MapPlot[];
   overlayOpacity?: number;
+  rasterOverlay?: { url: string; bounds: [[number, number], [number, number]] } | null;
   selected?: string | null;
   onSelect?: (id: string) => void;
   drawing?: boolean;
@@ -41,7 +42,7 @@ type Props = {
   onAddPoint?: (p: number[]) => void;
 };
 
-export default function PlotMap({ plots, selected, onSelect, drawing = false, draft = [], onAddPoint, overlayOpacity = 0.62 }: Props) {
+export default function PlotMap({ plots, selected, onSelect, drawing = false, draft = [], onAddPoint, overlayOpacity = 0.62, rasterOverlay }: Props) {
   const selectedPlot = plots.find((plot) => plot.id === selected);
 
   return (
@@ -62,6 +63,8 @@ export default function PlotMap({ plots, selected, onSelect, drawing = false, dr
           />
         </LayersControl.BaseLayer>
       </LayersControl>
+
+      {rasterOverlay && <ImageOverlay key={rasterOverlay.url} url={rasterOverlay.url} bounds={rasterOverlay.bounds} opacity={overlayOpacity} interactive={false} />}
 
       {plots.map((p) => {
         const color = COLORS[p.status ?? "none"];
@@ -128,7 +131,7 @@ export default function PlotMap({ plots, selected, onSelect, drawing = false, dr
       )}
 
       <ClickCapture enabled={drawing} onAddPoint={onAddPoint} />
-      <FitSelection plots={plots} selected={selected} />
+      <FitSelection plots={plots} selected={selected} rasterOverlay={rasterOverlay} />
       <Controls />
     </MapContainer>
   );
@@ -149,7 +152,7 @@ function ClickCapture({ enabled, onAddPoint }: { enabled: boolean; onAddPoint?: 
   return null;
 }
 
-function FitSelection({ plots, selected }: { plots: MapPlot[]; selected?: string | null }) {
+function FitSelection({ plots, selected, rasterOverlay }: { plots: MapPlot[]; selected?: string | null; rasterOverlay?: Props["rasterOverlay"] }) {
   const map = useMap();
   const located = plots.filter((x) => (x.ring && x.ring.length >= 4) || x.point);
   const key = located.map((x) => x.id).join("|");
@@ -164,12 +167,18 @@ function FitSelection({ plots, selected }: { plots: MapPlot[]; selected?: string
   useEffect(() => {
     const p = plots.find((x) => x.id === selected);
     if (!p) return;
+    if (rasterOverlay) {
+      const bounds = L.latLngBounds(rasterOverlay.bounds);
+      if (p.ring && p.ring.length >= 4) bounds.extend(L.latLngBounds(toLatLng(p.ring)));
+      map.flyToBounds(bounds, { maxZoom: 15, padding: [32, 32], duration: 0.6 });
+      return;
+    }
     if (p.ring && p.ring.length >= 4) {
       map.flyToBounds(L.latLngBounds(toLatLng(p.ring)), { maxZoom: 17, padding: [40, 40], duration: 0.8 });
     } else if (p.point) {
       map.flyTo(p.point, 15, { duration: 0.8 });
     }
-  }, [selected, plots, map]);
+  }, [selected, plots, map, rasterOverlay?.url]);
   return null;
 }
 

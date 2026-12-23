@@ -28,6 +28,8 @@ services:
     volumes:
       - qatra-prithvi-data:/data
       - qatra-prithvi-cache:/root/.cache/huggingface
+      - ${PRITHVI_MODEL_DATA_DIR:-../model}:/model:ro
+      - ./services/prithvi/evaluation:/evaluation
       - ${GEE_EARTHENGINE_CREDENTIALS_DIR:-./backend/artifacts/earthengine}:/root/.config/earthengine:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/ready', timeout=5)"]

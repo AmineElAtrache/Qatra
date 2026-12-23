@@ -198,6 +198,37 @@ _CHANGE = {
     "missing": localized("no usable change recorded", "aucune variation exploitable enregistrée",
                          "لا يوجد تغير مسجل صالح للمقارنة", "ma kaynch far9 msjjel sal7"),
 }
+_PRITHVI_FLAG = localized(
+    "The experimental satellite analysis found an unusual signal in the surrounding area.",
+    "L’analyse satellite expérimentale a repéré un signal inhabituel dans l’environnement de la parcelle.",
+    "رصد التحليل التجريبي للأقمار الصناعية إشارة غير معتادة في محيط القطعة.",
+    "Ta7lil tajribi dyal satellite rصد isharat ma m3tadach f jiwar l9it3a.")
+_PRITHVI_NO_FLAG = localized(
+    "No strong unusual signal was found in the valid surrounding-area observations.",
+    "Aucun signal inhabituel marqué n’a été trouvé dans les observations valides de l’environnement.",
+    "لم تُرصد إشارة غير معتادة واضحة في الملاحظات الصالحة للمحيط.",
+    "Ma ban 7tta signal gharib wad7 f lmoلاحظat sal7in dyal jiwar.")
+_PRITHVI_XAI_LIMIT = localized(
+    "This describes the model’s response, not the cause of the change.",
+    "Cela décrit la réaction du modèle, sans identifier la cause du changement.",
+    "هذا يصف استجابة النموذج ولا يحدد سبب التغيير.",
+    "Hada kaywasaf kifach tajawab lmodel, ma kay7eddedch sabab taghyir.")
+_PRITHVI_BAND_REINFORCED = localized(
+    "Signals in {bands} strengthened the model’s unusual-signal response.",
+    "Les signaux {bands} ont renforcé la réponse inhabituelle du modèle.",
+    "عززت إشارات {bands} استجابة النموذج غير المعتادة.",
+    "Isharat {bands} 9wwat tajawob lmodel lsignal ma m3tadch.")
+_PRITHVI_BAND_REDUCED = localized(
+    "Recent observations in {bands} softened that response compared with historical values.",
+    "Les observations récentes {bands} ont atténué cette réponse par rapport aux valeurs historiques.",
+    "خففت الملاحظات الحديثة {bands} تلك الاستجابة مقارنة بالقيم التاريخية.",
+    "Lmoلاحظat jdod {bands} hddaw dak tajawob m9aranatan b l9iyam l9dima.")
+_BAND_NAMES = {
+    "en": {"Blue": "blue visible", "Green": "green visible", "Red": "red visible", "Narrow NIR": "near-infrared", "SWIR1": "shortwave-infrared", "SWIR2": "a second shortwave-infrared band"},
+    "fr": {"Blue": "bleus visibles", "Green": "verts visibles", "Red": "rouges visibles", "Narrow NIR": "proche infrarouge", "SWIR1": "infrarouge à ondes courtes", "SWIR2": "seconde bande infrarouge à ondes courtes"},
+    "ar": {"Blue": "الأزرق المرئي", "Green": "الأخضر المرئي", "Red": "الأحمر المرئي", "Narrow NIR": "الأشعة تحت الحمراء القريبة", "SWIR1": "الأشعة تحت الحمراء قصيرة الموجة", "SWIR2": "النطاق الثاني للأشعة تحت الحمراء قصيرة الموجة"},
+    "darija": {"Blue": "lazra lmar2iya", "Green": "lkhdra lmar2iya", "Red": "l7mra lmar2iya", "Narrow NIR": "ta7t l7amra l9riba", "SWIR1": "ta7t l7amra 9sira", "SWIR2": "band tani dyal ta7t l7amra 9sira"},
+}
 _OBSERVATION = localized("Stored reading", "Valeur enregistrée", "القيمة المسجلة", "L9ima li tsjjlat")
 _RECOMMENDATION_READING = localized(
     "Reading used for the recommendation", "Relevé utilisé pour la recommandation",
@@ -224,6 +255,13 @@ def _comparison(report: dict) -> tuple[dict, str]:
     if start >= end:
         return {}, ""
     return comparison, f"{earlier} → {later}"
+
+
+def _localized_band_phrase(language: str, bands: list[str], reinforced: bool) -> str:
+    names = _BAND_NAMES.get(language, _BAND_NAMES["en"])
+    description = ", ".join(names.get(name, name) for name in bands)
+    template = _PRITHVI_BAND_REINFORCED if reinforced else _PRITHVI_BAND_REDUCED
+    return template[language].format(bands=description)
 
 
 def satellite_text(data: dict, language: str) -> str:
@@ -270,6 +308,55 @@ def satellite_text(data: dict, language: str) -> str:
     if period and changes:
         parts.append(period + ".")
     parts.extend(changes)
+    prithvi = data.get("prithvi_analysis")
+    if isinstance(prithvi, dict):
+        anomaly = prithvi.get("anomaly_detection")
+        if isinstance(anomaly, dict):
+            count = anomaly.get("anomalous_patches")
+            if isinstance(count, int) and not isinstance(count, bool):
+                parts.append(_PRITHVI_FLAG[language] if count > 0 else _PRITHVI_NO_FLAG[language])
+        xai = prithvi.get("spectral_xai")
+        if isinstance(xai, dict) and xai.get("status") == "complete":
+            bands = xai.get("band_influence")
+            if isinstance(bands, list):
+                names = {"Blue": "blue visible", "Green": "green visible", "Red": "red visible",
+                         "Narrow NIR": "near-infrared", "SWIR1": "shortwave-infrared", "SWIR2": "second shortwave-infrared"}
+                reinforced = [names[item["band"]] for item in bands if isinstance(item, dict)
+                              and item.get("band") in names and valid_number(item.get("mean_signed_influence"))
+                              and item["mean_signed_influence"] > 0]
+                reduced = [names[item["band"]] for item in bands if isinstance(item, dict)
+                           and item.get("band") in names and valid_number(item.get("mean_signed_influence"))
+                           and item["mean_signed_influence"] < 0]
+                if reinforced:
+                    parts.append(_localized_band_phrase(language, reinforced, True))
+                if reduced:
+                    parts.append(_localized_band_phrase(language, reduced, False))
+            parts.append(_PRITHVI_XAI_LIMIT[language])
+        change = prithvi.get("change_detection")
+        if isinstance(change, dict) and change.get("status") == "experimental":
+            earlier, later = change.get("earlier_date"), change.get("later_date")
+            if isinstance(earlier, str) and isinstance(later, str):
+                parts.append(f"{earlier} → {later}.")
+        comparison_data = prithvi.get("ndvi_ndmi_comparison")
+        if isinstance(comparison_data, dict) and comparison_data.get("status") == "experimental":
+            matching = comparison_data.get("common_anomalies")
+            classical = comparison_data.get("classical_anomalies")
+            if isinstance(matching, int) and isinstance(classical, int):
+                if matching > 0:
+                    parts.append(localized(
+                        "Some areas also differed in the NDVI/NDMI comparison.",
+                        "Certains signaux concordent avec la comparaison NDVI/NDMI; d’autres peuvent différer.",
+                        "تتوافق بعض الإشارات مع مقارنة NDVI/NDMI وقد تختلف إشارات أخرى.",
+                        "Chi ishara kaytchabho m3a NDVI/NDMI, w chi wa7din y9dro ykhtalfo.")[language])
+                elif classical > 0:
+                    parts.append(localized(
+                        "NDVI/NDMI showed other unusual areas; the two methods do not have to agree.",
+                        "NDVI/NDMI ont signalé d’autres zones; les deux méthodes ne donnent pas toujours le même résultat.",
+                        "أظهرت مؤشرات NDVI/NDMI مناطق أخرى؛ ليس من الضروري أن تتطابق الطريقتان.",
+                        "NDVI/NDMI banou مناطق okhrin; machi darori y3tiw nafs natija.")[language])
+        limitations = prithvi.get("scientific_limitations")
+        if isinstance(limitations, list) and limitations:
+            parts.append("Prithvi is experimental and describes 480 m surrounding context, not parcel-level diagnosis.")
     if absent:
         parts.append(f"{' / '.join(absent)} — {_CHANGE['missing'][language]}.")
     return " ".join(parts)

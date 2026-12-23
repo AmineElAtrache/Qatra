@@ -18,6 +18,7 @@ from app.domain.models import Farmer, Message, Plot, Recommendation
 from app.services import notification
 from app.services.explain import save_last_stored_state, with_satellite_analysis
 from app.services.orchestrator import run_recommendation
+from app.services.land_suitability import assess_plot_suitability
 
 logger = logging.getLogger("qatra.daily")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -51,6 +52,11 @@ async def process_one(public_id: str, user: Farmer | None = None) -> dict | None
                 return None
         farmer = db.get(Farmer, plot.owner_id)
         geojson = parse_plot_geom(plot.geom)
+        suitability = await asyncio.to_thread(assess_plot_suitability, geojson)
+        if suitability["status"] != "compatible":
+            logger.info("skipped agricultural recommendation for %s: suitability=%s reason=%s",
+                        public_id, suitability["status"], suitability.get("reason"))
+            return None
         center = centroid_lon_lat(geojson)
         lon = center[0] if center else None
         lat = center[1] if center else None

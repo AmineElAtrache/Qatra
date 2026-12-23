@@ -10,6 +10,7 @@ from .anomaly_detection import TemporalAnomalyDetector
 from .comparison import SpectralComparison
 from .visualization import AnalysisVisualizer
 from .explanation import generate_anomaly_evidence
+from .spectral_xai import generate_spectral_ablation
 
 LIMITATIONS=["Experimental complementary analysis, not an irrigation predictor.","A 480 m patch represents surrounding context, not necessarily the parcel.","Single-frame inference; temporal/location coordinates are not supplied to the model.","Anomaly evidence is not causal attribution; neighborhood quality is not calibrated probability.","Historical baseline is limited and not validated seasonal climatology."]
 
@@ -63,7 +64,7 @@ def _run_analysis(data_dir, output_dir, config_path, *, earlier_date=None, later
         raise ValueError("requested_target_acquisition_unavailable")
     if requested_target is not None and (not meta.get("target_downloaded",True) or not dates or dates[-1]!=requested_target):
         raise ValueError("requested_target_acquisition_unavailable")
-    change={"status":"unavailable","reason":"insufficient_acquisitions"}; anomaly={"status":"unavailable","reason":"insufficient_historical_references"}; comparison={"status":"unavailable","reason":"prithvi_anomaly_artifacts_unavailable"}; visual={"status":"unavailable","reason":"analysis_incomplete"}; evidence=[]; generated=[]
+    change={"status":"unavailable","reason":"insufficient_acquisitions"}; anomaly={"status":"unavailable","reason":"insufficient_historical_references"}; comparison={"status":"unavailable","reason":"prithvi_anomaly_artifacts_unavailable"}; visual={"status":"unavailable","reason":"analysis_incomplete"}; evidence=[]; spectral_xai={"status":"unavailable","reason":"anomaly_analysis_unavailable"}; generated=[]
     # Validate explicit selections even when there is too little data for a comparison.
     for selected in (earlier_date,later_date):
         if selected is not None and selected not in dates: raise ValueError("requested_date_unavailable")
@@ -92,6 +93,14 @@ def _run_analysis(data_dir, output_dir, config_path, *, earlier_date=None, later
             required=[out/"anomaly"/x for x in ("anomaly_zscore.tif","anomaly_quality_class.tif")]
             if anomaly.get("status")=="experimental" and all(p.is_file() for p in required):
                 comparison=SpectralComparison(pre,threshold=float(threshold)).analyze(history,out/"anomaly",out/"comparison")
+                try:
+                    spectral_xai=generate_spectral_ablation(
+                        history,cube,shared,pre,extractor,out/"explanation",
+                        threshold=float(threshold),
+                    )
+                    generated.extend(path for path in (out/"explanation"/"spectral_xai.json",out/"explanation"/"spectral_xai.png") if path.is_file())
+                except Exception as exc:
+                    spectral_xai={"status":"unavailable","reason":type(exc).__name__}
             if all(x.get("status")=="experimental" for x in (change,anomaly,comparison)):
                 try:
                     interim={"plot_id":meta.get("plot_id"),"change_detection":change,"anomaly_detection":anomaly}
@@ -113,7 +122,7 @@ def _run_analysis(data_dir, output_dir, config_path, *, earlier_date=None, later
         states=[v.get("status") for v in components]
         n=sum(s=="experimental" for s in states)
         status="complete" if n==3 and isinstance(visual,str) and (out/visual).is_file() and (out/visual).stat().st_size>0 and not (isinstance(evidence,dict) and evidence.get("status")=="failed") else "partial" if n or visual.get("status")=="failed" else "unavailable"
-    report={"analysis_id":str(uuid.uuid4()),"plot_id":meta.get("plot_id"),"model":"Prithvi-EO-2.0-tiny-TL","model_version":"pretrained","execution_status":status,"status":status,"scientific_maturity":"experimental","acquisition_dates":dates,"target_date":dates[-1] if dates else None,"historical_reference_dates":[d for d in dates if dates and d<dates[-1]],"acquisition_metadata":meta.get("scenes",[]),"quality":meta.get("quality_report",[]),"spatial":{k:meta.get(k) for k in ("crs","transform","bounds","resolution","width","height","bands")},"model_config":{k:pre.config.get(k) for k in ("img_size","patch_size","in_chans","embed_dim","mean","std")} if dates else {},"change_detection":change,"anomaly_detection":anomaly,"ndvi_ndmi_comparison":comparison,"visualization":Path(visual).name if isinstance(visual,str) else visual,"anomaly_evidence":evidence,"artifact_manifest":_safe_manifest(out,generated),"missing_data_reasons":[x["reason"] for x in (change,anomaly,comparison) if x.get("status")=="unavailable"],"scientific_limitations":LIMITATIONS}
+    report={"analysis_id":str(uuid.uuid4()),"plot_id":meta.get("plot_id"),"model":"Prithvi-EO-2.0-tiny-TL","model_version":"pretrained","execution_status":status,"status":status,"scientific_maturity":"experimental","acquisition_dates":dates,"target_date":dates[-1] if dates else None,"historical_reference_dates":[d for d in dates if dates and d<dates[-1]],"acquisition_metadata":meta.get("scenes",[]),"quality":meta.get("quality_report",[]),"spatial":{k:meta.get(k) for k in ("crs","transform","bounds","resolution","width","height","bands")},"model_config":{k:pre.config.get(k) for k in ("img_size","patch_size","in_chans","embed_dim","mean","std")} if dates else {},"change_detection":change,"anomaly_detection":anomaly,"ndvi_ndmi_comparison":comparison,"spectral_xai":spectral_xai,"visualization":Path(visual).name if isinstance(visual,str) else visual,"anomaly_evidence":evidence,"artifact_manifest":_safe_manifest(out,generated),"missing_data_reasons":[x["reason"] for x in (change,anomaly,comparison) if x.get("status")=="unavailable"],"scientific_limitations":LIMITATIONS}
     (out/"report.json").write_text(json.dumps(report,allow_nan=False,indent=2),encoding="utf-8")
     return report
 

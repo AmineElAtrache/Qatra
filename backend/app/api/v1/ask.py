@@ -3,17 +3,19 @@ from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, StrictBool, field_validator
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_farmer
+from app.core.config import settings
 from app.core.database import get_db
 from agent_ai_ask.core.models import Intent
 from app.domain.models import AskMetric, AskTurn, Farmer, Plot, Recommendation
 from app.services.ask.telemetry import observe
 from app.services.ask.orchestrator import AskOrchestrator
 from app.services.explain import save_last_stored_state, with_satellite_analysis
+from app.domain.models.prithvi_analysis import PrithviAnalysis
 
 router = APIRouter()
 
@@ -81,6 +83,7 @@ def history(
 async def ask(
     public_id: str,
     body: AskIn,
+    request: Request,
     db: Session = Depends(get_db),
     farmer: Farmer = Depends(get_current_farmer),
 ) -> AskOut:
@@ -99,7 +102,33 @@ async def ask(
     state = last.payload if last and isinstance(last.payload, dict) else {}
     if last and last.status != "show_dose":
         state = {**state, "status": last.status}
-    payload = with_satellite_analysis(state, plot.satellite_analysis)
+    saved_satellite = plot.satellite_analysis
+    if isinstance(saved_satellite, dict) and saved_satellite.get("geometry_staleness") == "stale":
+        saved_satellite = None
+    payload = with_satellite_analysis(state, saved_satellite)
+    # Add only a compact, allowlisted report from the latest completed analysis
+    # owned by this farmer for this plot. Failure leaves legacy Ask unchanged.
+    if settings.prithvi_enabled:
+        client = getattr(request.app.state, "prithvi_client", None)
+        latest = (db.query(PrithviAnalysis).filter_by(plot_id=plot.id, requester_id=farmer.id,
+                  technical_status="completed", submission_status="accepted")
+                  .order_by(PrithviAnalysis.created_at.desc(), PrithviAnalysis.id.desc()).first())
+        if client is not None and latest is not None and latest.remote_analysis_id is not None:
+            try:
+                db.commit()  # do not hold a database transaction across remote HTTP
+                report = await client.report(latest.remote_analysis_id)
+                payload["prithvi_analysis"] = {
+                    "scientific_status": latest.scientific_status,
+                    "acquisition_dates": report.acquisition_dates,
+                    "change_detection": report.change_detection,
+                    "anomaly_detection": report.anomaly_detection,
+                    "ndvi_ndmi_comparison": report.ndvi_ndmi_comparison,
+                    "spectral_xai": report.spectral_xai,
+                    "missing_data_reasons": report.missing_data_reasons,
+                    "scientific_limitations": report.scientific_limitations,
+                }
+            except Exception:
+                payload.pop("prithvi_analysis", None)
     if last:
         save_last_stored_state(payload)
 

@@ -21,6 +21,7 @@ import PlotForm, { type PlotFormValues } from "@/components/farmer/PlotForm";
 import {
   ApiError,
   createPlot,
+  checkPlotSuitability,
   getSatelliteOverlay,
   listPlots,
   listRecommendations,
@@ -163,7 +164,14 @@ function Workspace({ session }: { session: Session }) {
     setRunning(true);
     setError(null);
     try {
-      const out = await runRecommendation(session.token, current.public_id);
+      if (!current.geojson) throw new Error("Ajoutez d’abord le contour de cette parcelle.");
+      const assessment = await checkPlotSuitability(session.token, current.geojson as unknown as Record<string, unknown>);
+      if (assessment.status === "incompatible") throw new Error("Cette zone paraît principalement bâtie ou recouverte d’eau. Le conseil agricole est suspendu; vérifiez le contour de la parcelle.");
+      const confirmed = assessment.status === "uncertain" || assessment.status === "unavailable"
+        ? window.confirm("Les observations récentes ne permettent pas de confirmer la nature agricole de cette parcelle. Confirmez-vous qu’il s’agit bien d’un terrain agricole pour continuer ?")
+        : false;
+      if ((assessment.status === "uncertain" || assessment.status === "unavailable") && !confirmed) return;
+      const out = await runRecommendation(session.token, current.public_id, confirmed);
       const row: HistoryRow = {
         id: out.id,
         status: out.recommendation.status,
@@ -232,6 +240,16 @@ function Workspace({ session }: { session: Session }) {
     setSaving(true);
     setFormError(null);
     try {
+      if (editRing) {
+        const assessment = await checkPlotSuitability(session.token, { type: "Polygon", coordinates: [editRing] });
+        if (assessment.status === "incompatible") {
+          if (!window.confirm("Ce nouveau contour paraît surtout bâti ou recouvert d’eau. Il sera enregistré, mais les analyses agricoles seront bloquées. Continuer ?")) return;
+        } else if (assessment.status === "uncertain" || assessment.status === "unavailable") {
+          const confirmed = window.confirm("Les observations récentes sont incertaines pour ce nouveau contour. Confirmez-vous qu’il s’agit d’un terrain agricole ?");
+          if (!confirmed) return;
+          body.confirm_uncertain_suitability = true;
+        }
+      }
       const updated = await updatePlot(session.token, editingPlot.public_id, body);
       setPlots((list) => list.map((p) => (p.public_id === updated.public_id ? updated : p)));
       if (editRing) {
@@ -260,7 +278,16 @@ function Workspace({ session }: { session: Session }) {
     setSaving(true);
     setFormError(null);
     try {
-      const plot = await createPlot(session.token, { ...body, coordinates: [formRing] });
+      const assessment = await checkPlotSuitability(session.token, { type: "Polygon", coordinates: [formRing] });
+      let confirmed = false;
+      if (assessment.status === "incompatible") {
+        confirmed = window.confirm("Cette zone paraît principalement bâtie ou recouverte d’eau. Vous pouvez enregistrer le contour, mais les analyses agricoles seront bloquées. Continuer ?");
+        if (!confirmed) return;
+      } else if (assessment.status === "uncertain" || assessment.status === "unavailable") {
+        confirmed = window.confirm("Les observations récentes ne permettent pas de confirmer la nature agricole. Confirmez-vous qu’il s’agit d’un terrain agricole ?");
+        if (!confirmed) return;
+      }
+      const plot = await createPlot(session.token, { ...body, coordinates: [formRing], confirm_uncertain_suitability: confirmed });
       saveRing(plot.public_id, formRing);
       setRings((r) => ({ ...r, [plot.public_id]: formRing }));
       setPlots((p) => [...p, plot]);

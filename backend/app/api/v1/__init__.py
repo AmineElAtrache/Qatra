@@ -1,12 +1,13 @@
 from fastapi import APIRouter
 
-from app.api.v1 import advisor, ask, auth, health, jobs, notifications, plots, recommendations, telegram, whatsapp
+from app.api.v1 import advisor, ask, auth, health, jobs, notifications, plots, prithvi, recommendations, telegram, whatsapp
 
 api_router = APIRouter(prefix="/api/v1")
 
 api_router.include_router(health.router, tags=["health"])
 api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
 api_router.include_router(plots.router, prefix="/plots", tags=["plots"])
+api_router.include_router(prithvi.router, prefix="/plots", tags=["prithvi"])
 api_router.include_router(recommendations.router, prefix="/plots", tags=["recommendations"])
 api_router.include_router(ask.router, prefix="/plots", tags=["ask"])
 api_router.include_router(advisor.router, prefix="/advisor", tags=["advisor"])

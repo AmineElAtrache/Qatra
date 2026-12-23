@@ -28,6 +28,9 @@ def disable_grok_by_default(monkeypatch):
 @pytest.fixture
 def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(plots.settings, "last_stored_state_path", str(tmp_path / "snapshot.json"))
+    monkeypatch.setattr(plots, "assess_plot_suitability", lambda geometry: {"status": "compatible"})
+    monkeypatch.setattr(recommendations, "assess_plot_suitability", lambda geometry: {"status": "compatible"})
+    monkeypatch.setattr(daily, "assess_plot_suitability", lambda geometry: {"status": "compatible"})
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
@@ -424,7 +427,7 @@ def test_ask_reads_only_the_latest_saved_plot_analysis(setup, monkeypatch):
 
 
 def test_new_geometry_invalidates_saved_comparison(setup, monkeypatch):
-    client, users, _ = setup
+    client, users, factory = setup
     route = "/api/v1/plots/MA-001"
     report = {"status": "complete", "temporal_comparison": {"ndvi_change": 0.34}}
     monkeypatch.setattr(plots.satellite_service, "build_satellite_analysis_report", AsyncMock(return_value=report))
@@ -435,8 +438,42 @@ def test_new_geometry_invalidates_saved_comparison(setup, monkeypatch):
     for point in geometry["geometry"]["coordinates"][0]:
         point[0] += 0.01
     assert client.patch(route, headers=headers(users[0]), json={"geojson": geometry}).status_code == 200
+    with factory() as db:
+        saved = db.query(Plot).filter_by(public_id="MA-001").one().satellite_analysis
+        assert saved["analysis_id"] == response.json()["analysis_id"]
+        assert saved["geometry_staleness"] == "stale"
     result = client.post(route + "/ask", headers=headers(users[0]), json={"question": "NDVI?"}).json()
     assert "0.34" not in result["answer"]["en"]
+
+
+def test_incompatible_plot_can_be_saved_but_agricultural_analysis_is_blocked(setup, monkeypatch):
+    client, users, _ = setup
+    incompatible = {"status": "incompatible", "reason": "predominantly_built_up"}
+    monkeypatch.setattr(plots, "assess_plot_suitability", lambda _geometry: incompatible)
+    geometry = default_ma001_geojson()
+    created = client.post("/api/v1/plots", headers=headers(users[0]), json={
+        "public_id": "URBAN-DEMO", "geojson": geometry,
+    })
+    assert created.status_code == 200
+    result = client.post("/api/v1/plots/URBAN-DEMO/satellite-analysis", headers=headers(users[0]), json={
+        "start_date": "2026-11-01", "end_date": "2026-12-01",
+        "confirm_uncertain_suitability": True,
+    })
+    assert result.status_code == 422
+    assert result.json()["detail"]["code"] == "plot_not_agricultural"
+
+
+def test_ma001_urban_demo_is_rejected_for_agricultural_analysis(setup, monkeypatch):
+    client, users, _ = setup
+    monkeypatch.setattr(plots, "assess_plot_suitability", lambda _geometry: {
+        "status": "incompatible", "reason": "predominantly_built_up",
+    })
+    response = client.post("/api/v1/plots/MA-001/satellite-analysis", headers=headers(users[0]), json={
+        "start_date": "2026-11-01", "end_date": "2026-12-01",
+        "confirm_uncertain_suitability": True,
+    })
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "plot_not_agricultural"
 
 
 @pytest.mark.parametrize("index_type", ["ndvi", "ndmi", "ndvi_delta", "ndmi_delta"])

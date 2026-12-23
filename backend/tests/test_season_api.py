@@ -15,6 +15,7 @@ from app.core.security import create_access_token
 from app.domain.models import Farmer, Plot, Recommendation
 from app.main import app
 from app.services import orchestrator, season
+from app.api.v1 import recommendations
 from app.services.satellite_service import SatelliteObservation
 from app.services.weather_service import WeatherObservation
 
@@ -27,6 +28,7 @@ def _payload(etc, rain, dose, status="show_dose"):
 
 @pytest.fixture
 def setup(monkeypatch):
+    monkeypatch.setattr(recommendations, "assess_plot_suitability", lambda geometry: {"status": "compatible"})
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     factory = sessionmaker(engine, expire_on_commit=False)

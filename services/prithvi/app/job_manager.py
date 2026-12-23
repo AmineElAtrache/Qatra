@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -29,6 +31,30 @@ class JobManagerStopping(Exception):
 
 class JobPersistenceError(Exception):
     pass
+
+
+class IdempotencyConflict(Exception):
+    """A durable key was reused for a different effective request."""
+
+
+_FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def normalize_idempotency_key(value: str | uuid.UUID) -> str:
+    try:
+        key = value if isinstance(value, uuid.UUID) else uuid.UUID(value)
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("invalid_idempotency_key") from None
+    return str(key)
+
+
+def analysis_request_fingerprint(request: AnalysisRequest) -> str:
+    """Hash the validated effective request using stable UTF-8 JSON."""
+    payload = request.model_dump(mode="json")
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
 
 
 @dataclass
@@ -64,6 +90,10 @@ class AnalysisJobManager:
         self.model: Any | None = None
         self._queue: asyncio.Queue[_QueuedJob | None] = asyncio.Queue(maxsize=max_pending)
         self._jobs: dict[str, AnalysisJobRecord] = {}
+        # Each keyed job.json stores its key and request fingerprint together
+        # with the job snapshot; this map is only a rebuilt in-memory index.
+        self._idempotency: dict[str, tuple[str, str]] = {}
+        self._job_idempotency: dict[str, tuple[str, str]] = {}
         self._job_locks: dict[str, asyncio.Lock] = {}
         self._submission_lock = asyncio.Lock()
         self._worker_task: asyncio.Task | None = None
@@ -100,9 +130,29 @@ class AnalysisJobManager:
                 if state_path.is_symlink():
                     continue
                 raw = await asyncio.to_thread(state_path.read_text, encoding="utf-8")
+                payload = json.loads(raw)
+                if not isinstance(payload, dict):
+                    raise JobPersistenceError()
                 record = AnalysisJobRecord.model_validate_json(raw)
                 if str(record.analysis_id) != job_id:
                     continue
+                stored_key = payload.get("idempotency_key")
+                stored_fingerprint = payload.get("request_fingerprint")
+                if (stored_key is None) != (stored_fingerprint is None):
+                    raise JobPersistenceError()
+                if stored_key is not None:
+                    try:
+                        normalized_key = normalize_idempotency_key(stored_key)
+                    except ValueError:
+                        raise JobPersistenceError() from None
+                    if stored_key != normalized_key or not isinstance(stored_fingerprint, str) or not _FINGERPRINT_RE.fullmatch(stored_fingerprint):
+                        raise JobPersistenceError()
+                    if normalized_key in self._idempotency:
+                        # Conflicting durable records make lookup ambiguous. Fail
+                        # closed instead of selecting one of them arbitrarily.
+                        raise JobPersistenceError()
+                    self._idempotency[normalized_key] = (stored_fingerprint, job_id)
+                    self._job_idempotency[job_id] = (normalized_key, stored_fingerprint)
                 if record.technical_status in {"queued", "running"}:
                     finished = _utc_now()
                     record = record.model_copy(update={
@@ -133,8 +183,47 @@ class AnalysisJobManager:
         self._accepting = True
         self._worker_task = asyncio.create_task(self._worker(), name="prithvi-analysis-worker")
 
-    async def submit(self, request: AnalysisRequest) -> AnalysisJobRecord:
+    def lookup_by_idempotency_key(self, key: str | uuid.UUID) -> tuple[str, AnalysisJobRecord] | None:
+        normalized = normalize_idempotency_key(key)
+        indexed = self._idempotency.get(normalized)
+        if indexed is None:
+            return None
+        fingerprint, job_id = indexed
+        record = self.get(job_id)
+        if record is None:
+            raise JobPersistenceError()
+        return fingerprint, record
+
+    def find_matching_idempotent_request(
+        self, key: str | uuid.UUID, request: AnalysisRequest
+    ) -> AnalysisJobRecord | None:
+        normalized = normalize_idempotency_key(key)
+        indexed = self._idempotency.get(normalized)
+        if indexed is None:
+            return None
+        fingerprint, job_id = indexed
+        if analysis_request_fingerprint(request) != fingerprint:
+            raise IdempotencyConflict()
+        # Admission may be between durable write and in-memory queue insertion.
+        # Let submit() wait for the lock and return that existing record.
+        return self.get(job_id)
+
+    async def submit(
+        self, request: AnalysisRequest, idempotency_key: str | uuid.UUID | None = None
+    ) -> AnalysisJobRecord:
+        normalized_key = normalize_idempotency_key(idempotency_key) if idempotency_key is not None else None
+        fingerprint = analysis_request_fingerprint(request) if normalized_key is not None else None
         async with self._submission_lock:
+            if normalized_key is not None:
+                existing = self._idempotency.get(normalized_key)
+                if existing is not None:
+                    existing_fingerprint, job_id = existing
+                    if existing_fingerprint != fingerprint:
+                        raise IdempotencyConflict()
+                    record = self.get(job_id)
+                    if record is None:
+                        raise JobPersistenceError()
+                    return record
             if not self.accepting:
                 raise JobManagerStopping()
             if self._queue.full():
@@ -149,9 +238,22 @@ class AnalysisJobManager:
                 created_at=now,
             )
             queued = _QueuedJob(record=record, request=request.model_copy(deep=True))
+            job_id_text = str(job_id)
+            if normalized_key is not None:
+                self._idempotency[normalized_key] = (fingerprint, job_id_text)
+                self._job_idempotency[job_id_text] = (normalized_key, fingerprint)
             try:
                 await self._persist(record)
+            except asyncio.CancelledError:
+                # A thread-backed atomic write may complete after this task is
+                # cancelled. Fail closed until recovery rebuilds the index.
+                self._storage_healthy = False
+                self._accepting = False
+                raise
             except Exception as exc:
+                if normalized_key is not None:
+                    self._idempotency.pop(normalized_key, None)
+                    self._job_idempotency.pop(job_id_text, None)
                 raise JobPersistenceError() from exc
             # Persistence yields to the event loop. The worker may have failed
             # during that await; do not accept or enqueue work without a live
@@ -174,9 +276,16 @@ class AnalysisJobManager:
             try:
                 self._queue.put_nowait(queued)
             except asyncio.QueueFull as exc:
-                # No other submitter can race this block; this is defensive.
-                self._jobs.pop(str(job_id), None)
-                raise JobQueueFull() from exc
+                # Do not leave a durable queued record that will never execute.
+                # A keyed record remains mapped to the interrupted outcome.
+                interrupted = record.model_copy(update={
+                    "technical_status": "interrupted", "current_stage": "interrupted",
+                    "finished_at": _utc_now(), "safe_error_code": "queue_admission_race",
+                    "execution_duration_seconds": 0.0,
+                })
+                await self._persist(interrupted)
+                self._jobs[str(job_id)] = interrupted
+                raise JobManagerStopping() from exc
             self._log("job_accepted", record, queue_depth=self._queue.qsize())
             return record.model_copy(deep=True)
 
@@ -502,6 +611,9 @@ class AnalysisJobManager:
     async def _write_snapshot_unlocked(self, record: AnalysisJobRecord) -> None:
         directory = self._job_directory(record.analysis_id)
         payload = record.model_dump(mode="json")
+        idempotency = self._job_idempotency.get(str(record.analysis_id))
+        if idempotency is not None:
+            payload["idempotency_key"], payload["request_fingerprint"] = idempotency
         last_error: Exception | None = None
         for delay in (0.0, 0.01, 0.05):
             if delay:

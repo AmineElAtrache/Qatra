@@ -1,0 +1,583 @@
+{
+  "schema_version": "1.0",
+  "status": "experimental",
+  "evaluation_type": "proxy_agreement_and_controlled_synthetic_injection",
+  "label_interpretation": "NDVI/NDMI masks are agreement proxies, not ground truth; synthetic labels identify injected locations only.",
+  "plot_id": "MA-001",
+  "target_date": "2026-12-11",
+  "source_acquisitions": 9,
+  "valid_comparable_patches": 171,
+  "threshold": 3.5,
+  "threshold_policy": "fixed configuration value; not tuned on evaluation samples",
+  "seed": 20261222,
+  "spatial_partition": "controlled test metrics evaluate odd row+column parity; calibration uses historical dates only",
+  "configuration": {
+    "perturbation_types": [
+      "nir",
+      "swir1",
+      "swir2",
+      "multiband"
+    ],
+    "intensity_fractions": [
+      0.1,
+      0.2,
+      0.3
+    ],
+    "patch_size_pixels": 16,
+    "patch_resolution_m": 480.0,
+    "minimum_valid_pixel_pct": 90.0,
+    "model_device": "cpu"
+  },
+  "proxy_agreement": {
+    "sample_count": 171,
+    "class_counts": {
+      "negative": 166,
+      "positive": 5
+    },
+    "prevalence": 0.029239766081871343,
+    "confusion_matrix": [
+      [
+        162,
+        4
+      ],
+      [
+        5,
+        0
+      ]
+    ],
+    "accuracy": 0.9473684210526315,
+    "precision": 0.0,
+    "recall": 0.0,
+    "f1": 0.0,
+    "specificity": 0.9759036144578314,
+    "balanced_accuracy": 0.4879518072289157,
+    "roc_auc": 0.7698795180722892,
+    "average_precision": 0.09068965174722371
+  },
+  "unperturbed_control": {
+    "metrics": {
+      "sample_count": 85,
+      "class_counts": {
+        "negative": 85,
+        "positive": 0
+      },
+      "prevalence": 0.0,
+      "confusion_matrix": [
+        [
+          84,
+          1
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "accuracy": 0.9882352941176471,
+      "precision": 0.0,
+      "recall": null,
+      "f1": null,
+      "specificity": 0.9882352941176471,
+      "balanced_accuracy": null,
+      "roc_auc": null,
+      "average_precision": null
+    },
+    "natural_anomalies_in_test_context": 1
+  },
+  "synthetic_injection": {
+    "scenario_count": 12,
+    "scenarios": [
+      {
+        "scenario_id": "nir_0.100",
+        "perturbation": "nir",
+        "intensity_fraction": 0.1,
+        "injected_patch": {
+          "row": 2,
+          "column": 5
+        },
+        "injected_patch_score": 2.6542210578918457,
+        "inference_seconds": 0.17394482100007735,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          "accuracy": 0.9764705882352941,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.49404761904761907,
+          "roc_auc": 0.9761904761904762,
+          "average_precision": 0.3333333333333333
+        },
+        "test_spatial_partition": "odd row+column parity"
+      },
+      {
+        "scenario_id": "nir_0.200",
+        "perturbation": "nir",
+        "intensity_fraction": 0.2,
+        "injected_patch": {
+          "row": 3,
+          "column": 4
+        },
+        "injected_patch_score": 8.582685470581055,
+        "inference_seconds": 0.08108302700020431,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "accuracy": 0.9882352941176471,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6666666666666666,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.9940476190476191,
+          "roc_auc": 0.9880952380952381,
+          "average_precision": 0.5
+        },
+        "test_spatial_partition": "odd row+column parity"
+      },
+      {
+        "scenario_id": "nir_0.300",
+        "perturbation": "nir",
+        "intensity_fraction": 0.3,
+        "injected_patch": {
+          "row": 4,
+          "column": 7
+        },
+        "injected_patch_score": 15.725120544433594,
+        "inference_seconds": 0.06849307199991017,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "accuracy": 0.9882352941176471,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6666666666666666,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.9940476190476191,
+          "roc_auc": 0.9880952380952381,
+          "average_precision": 0.5
+        },
+        "test_spatial_partition": "odd row+column parity"
+      },
+      {
+        "scenario_id": "swir1_0.100",
+        "perturbation": "swir1",
+        "intensity_fraction": 0.1,
+        "injected_patch": {
+          "row": 4,
+          "column": 13
+        },
+        "injected_patch_score": 11.649712562561035,
+        "inference_seconds": 0.07292784899982507,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "accuracy": 0.9882352941176471,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6666666666666666,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.9940476190476191,
+          "roc_auc": 0.9880952380952381,
+          "average_precision": 0.5
+        },
+        "test_spatial_partition": "odd row+column parity"
+      },
+      {
+        "scenario_id": "swir1_0.200",
+        "perturbation": "swir1",
+        "intensity_fraction": 0.2,
+        "injected_patch": {
+          "row": 1,
+          "column": 12
+        },
+        "injected_patch_score": 31.371477127075195,
+        "inference_seconds": 0.06514511099976517,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "accuracy": 0.9882352941176471,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6666666666666666,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.9940476190476191,
+          "roc_auc": 1.0,
+          "average_precision": 1.0
+        },
+        "test_spatial_partition": "odd row+column parity"
+      },
+      {
+        "scenario_id": "swir1_0.300",
+        "perturbation": "swir1",
+        "intensity_fraction": 0.3,
+        "injected_patch": {
+          "row": 3,
+          "column": 0
+        },
+        "injected_patch_score": 60.230323791503906,
+        "inference_seconds": 0.06701831299960759,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "accuracy": 0.9882352941176471,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6666666666666666,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.9940476190476191,
+          "roc_auc": 1.0,
+          "average_precision": 1.0
+        },
+        "test_spatial_partition": "odd row+column parity"
+      },
+      {
+        "scenario_id": "swir2_0.100",
+        "perturbation": "swir2",
+        "intensity_fraction": 0.1,
+        "injected_patch": {
+          "row": 11,
+          "column": 12
+        },
+        "injected_patch_score": 8.948390007019043,
+        "inference_seconds": 0.06615831999988586,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "accuracy": 0.9882352941176471,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6666666666666666,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.9940476190476191,
+          "roc_auc": 0.9880952380952381,
+          "average_precision": 0.5
+        },
+        "test_spatial_partition": "odd row+column parity"
+      },
+      {
+        "scenario_id": "swir2_0.200",
+        "perturbation": "swir2",
+        "intensity_fraction": 0.2,
+        "injected_patch": {
+          "row": 11,
+          "column": 6
+        },
+        "injected_patch_score": 26.725492477416992,
+        "inference_seconds": 0.06319810200056963,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "accuracy": 0.9882352941176471,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6666666666666666,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.9940476190476191,
+          "roc_auc": 1.0,
+          "average_precision": 1.0
+        },
+        "test_spatial_partition": "odd row+column parity"
+      },
+      {
+        "scenario_id": "swir2_0.300",
+        "perturbation": "swir2",
+        "intensity_fraction": 0.3,
+        "injected_patch": {
+          "row": 10,
+          "column": 13
+        },
+        "injected_patch_score": 21.79322052001953,
+        "inference_seconds": 0.07810360599978594,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "accuracy": 0.9882352941176471,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6666666666666666,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.9940476190476191,
+          "roc_auc": 1.0,
+          "average_precision": 1.0
+        },
+        "test_spatial_partition": "odd row+column parity"
+      },
+      {
+        "scenario_id": "multiband_0.100",
+        "perturbation": "multiband",
+        "intensity_fraction": 0.1,
+        "injected_patch": {
+          "row": 5,
+          "column": 4
+        },
+        "injected_patch_score": 34.49122619628906,
+        "inference_seconds": 0.055345756999486184,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "accuracy": 0.9882352941176471,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6666666666666666,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.9940476190476191,
+          "roc_auc": 1.0,
+          "average_precision": 1.0
+        },
+        "test_spatial_partition": "odd row+column parity"
+      },
+      {
+        "scenario_id": "multiband_0.200",
+        "perturbation": "multiband",
+        "intensity_fraction": 0.2,
+        "injected_patch": {
+          "row": 4,
+          "column": 9
+        },
+        "injected_patch_score": 81.79087829589844,
+        "inference_seconds": 0.06860628399954294,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "accuracy": 0.9882352941176471,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6666666666666666,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.9940476190476191,
+          "roc_auc": 1.0,
+          "average_precision": 1.0
+        },
+        "test_spatial_partition": "odd row+column parity"
+      },
+      {
+        "scenario_id": "multiband_0.300",
+        "perturbation": "multiband",
+        "intensity_fraction": 0.3,
+        "injected_patch": {
+          "row": 10,
+          "column": 7
+        },
+        "injected_patch_score": 64.953125,
+        "inference_seconds": 0.058768324999618926,
+        "metrics": {
+          "sample_count": 85,
+          "class_counts": {
+            "negative": 84,
+            "positive": 1
+          },
+          "prevalence": 0.011764705882352941,
+          "confusion_matrix": [
+            [
+              83,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "accuracy": 0.9882352941176471,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6666666666666666,
+          "specificity": 0.9880952380952381,
+          "balanced_accuracy": 0.9940476190476191,
+          "roc_auc": 1.0,
+          "average_precision": 1.0
+        },
+        "test_spatial_partition": "odd row+column parity"
+      }
+    ],
+    "aggregate_test_metrics": {
+      "sample_count": 1020,
+      "class_counts": {
+        "negative": 1008,
+        "positive": 12
+      },
+      "prevalence": 0.011764705882352941,
+      "confusion_matrix": [
+        [
+          996,
+          12
+        ],
+        [
+          1,
+          11
+        ]
+      ],
+      "accuracy": 0.9872549019607844,
+      "precision": 0.4782608695652174,
+      "recall": 0.9166666666666666,
+      "f1": 0.6285714285714286,
+      "specificity": 0.9880952380952381,
+      "balanced_accuracy": 0.9523809523809523,
+      "roc_auc": 0.9940476190476191,
+      "average_precision": 0.757892590501286
+    },
+    "natural_anomalies_may_score_as_false_positives": true
+  },
+  "curves_plot": "evaluation_curves.png",
+  "model": "Prithvi-EO-2.0-tiny-TL",
+  "model_weights_changed": false,
+  "runtime_seconds": 19.811975892999726,
+  "limitations": [
+    "Synthetic perturbations do not represent validated field events.",
+    "NDVI/NDMI proxy agreement is not independent truth.",
+    "Patch predictions cover surrounding context at native 480 m resolution."
+  ]
+}

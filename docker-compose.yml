@@ -39,6 +39,7 @@ services:
       PYTHONPATH: /app/app/agent-ai-ask/src
       DATABASE_URL: postgresql+psycopg://qatra:qatra@db:5432/qatra
       REDIS_URL: redis://redis:6379/0
+      PRITHVI_ENABLED: ${PRITHVI_ENABLED:-false}
     ports:
       - "8000:8000"
     volumes:
