@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.core.database import Base, get_db
 from app.core.geo import default_ma001_geojson, geojson_to_text
 from app.core.security import create_access_token
-from app.domain.models import Farmer, Plot, Recommendation
+from app.domain.models import Farmer, Message, Plot, Recommendation
 from app.main import app
 from app.workers import daily
 from app.api.v1 import ask, jobs, recommendations, plots
@@ -137,6 +137,79 @@ def test_manual_recommendation_passes_polygon_and_stores_row(setup, monkeypatch)
     assert response.status_code == 200
     with factory() as db:
         assert db.query(Recommendation).one().payload["status"] == "needs_check"
+
+
+def test_manual_recommendation_notifies_every_opted_in_run(setup, monkeypatch):
+    client, users, factory = setup
+    with factory() as db:
+        farmer = db.get(Farmer, users[0].id)
+        farmer.notify_opt_in = True
+        plot = db.query(Plot).filter_by(public_id="MA-001").one()
+        db.add(Recommendation(
+            plot_id=plot.id,
+            engine_version="test",
+            status="needs_check",
+            payload={"status": "needs_check"},
+        ))
+        db.commit()
+
+    texts = {"fr": "Instruction en français", "darija": "Tawsiya bddarija"}
+    async def run(**kwargs):
+        return {"engine_version": "test", "status": "needs_check", "texts": texts}
+
+    notify = AsyncMock(return_value={
+        "channel": "telegram",
+        "delivered": True,
+        "text": texts["darija"],
+    })
+    monkeypatch.setattr(recommendations, "run_recommendation", run)
+    monkeypatch.setattr(recommendations.notification, "notify_farmer", notify)
+    monkeypatch.setattr(recommendations, "save_last_stored_state", lambda state: None)
+
+    response = client.post("/api/v1/plots/MA-001/recommendation", headers=headers(users[0]))
+
+    assert response.status_code == 200
+    notify.assert_awaited_once()
+    with factory() as db:
+        row = db.query(Message).one()
+        assert row.body == texts["darija"]
+        assert row.status == "delivered"
+
+
+def test_daily_worker_notifies_every_opted_in_run(setup, monkeypatch):
+    _, users, factory = setup
+    with factory() as db:
+        farmer = db.get(Farmer, users[0].id)
+        farmer.notify_opt_in = True
+        plot = db.query(Plot).filter_by(public_id="MA-001").one()
+        db.add(Recommendation(
+            plot_id=plot.id,
+            engine_version="test",
+            status="needs_check",
+            payload={"status": "needs_check"},
+        ))
+        db.commit()
+
+    texts = {"fr": "Instruction en français", "darija": "Tawsiya bddarija"}
+    async def run(**kwargs):
+        return {"engine_version": "test", "status": "needs_check", "texts": texts}
+
+    notify = AsyncMock(return_value={
+        "channel": "telegram",
+        "delivered": True,
+        "text": texts["darija"],
+    })
+    monkeypatch.setattr(daily, "run_recommendation", run)
+    monkeypatch.setattr(daily.notification, "notify_farmer", notify)
+    monkeypatch.setattr(daily, "save_last_stored_state", lambda state: None)
+
+    asyncio.run(daily.process_one("MA-001"))
+
+    notify.assert_awaited_once()
+    with factory() as db:
+        row = db.query(Message).one()
+        assert row.body == texts["darija"]
+        assert row.status == "delivered"
 
 
 def test_ask_reports_model_source_and_renders_plot_values_locally(setup, monkeypatch):

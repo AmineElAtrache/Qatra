@@ -16,7 +16,7 @@ The farmer reads this on the phone site and, if they opted in, as a web or Teleg
 
 ## Who uses it
 
-**Farmer.** Registers, draws a plot inside Morocco, and enters the citrus stage, drip or surface irrigation, the last watering, and a phone number if they want Telegram. Reads today’s card. Asks a question on the site or on Telegram. Receives a message when the instruction changes, only if they opted in.
+**Farmer.** Registers, draws a plot inside Morocco, and enters the citrus stage, drip or surface irrigation, the last watering, and a phone number if they want Telegram. Reads today’s card. Asks a question on the site or on Telegram. The opted-in demo account receives a Telegram message after every recommendation run.
 
 **Advisor.** A cooperative or ORMVA adviser follows the plots linked to them. They see a vigor map, a visit list, and the season water total. They do not see plots that are not assigned to them.
 
@@ -70,7 +70,7 @@ Weather and satellite run from the same plot. Agronomy waits for both. A missing
 5. Agent Agronome computes ET0, crop water use, the deficit, the gross irrigation, the fungal risk, and the spray decision.
 6. The validator sets `show_dose` or `needs_check`. Computed millimetres stay stored either way. Only `show_dose` may be shown as the dose.
 7. Agent Explication writes Darija, French, and Arabic from that stored object. Every number in the text already exists in the object.
-8. Agent Interface adds the voice note, stores the row, updates the farmer card and the advisor map, and sends a notification when the instruction changed and the farmer opted in.
+8. Agent Interface stores the row, updates the farmer card and advisor map, and sends the opted-in demo account a Telegram notification after every recommendation run.
 
 An inbound question on the site or on Telegram uses Ask Qatra on the latest stored row for that plot. It does not start a second water-balance calculation.
 
@@ -187,7 +187,7 @@ Example the farmer can read when the scene is too old:
 **Messages.**
 
 - Opt-in is on the form.
-- Outbound text is the validated explanation, sent when the instruction changes.
+- Outbound text is the deterministic explanation, sent after each opted-in demo recommendation run.
 - A Darija voice note is attached when Piper or Web Speech returns audio. The text is always included.
 - Inbound text is Ask Qatra for that phone’s plot.
 - The free path is the in-app card or a Telegram bot. WhatsApp Cloud API is not the MVP channel.

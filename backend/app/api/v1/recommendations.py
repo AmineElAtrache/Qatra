@@ -34,14 +34,6 @@ async def create_recommendation(
     lon = center[0] if center else None
     lat = center[1] if center else None
 
-    previous = (
-        db.query(Recommendation)
-        .filter(Recommendation.plot_id == plot.id)
-        .order_by(Recommendation.created_at.desc())
-        .first()
-    )
-    previous_status = previous.status if previous else None
-
     payload = await run_recommendation(
         plot_id=plot.public_id,
         crop=plot.crop,
@@ -53,7 +45,7 @@ async def create_recommendation(
         lon=lon,
     )
 
-    if farmer.notify_opt_in and previous_status != payload.get("status"):
+    if farmer.notify_opt_in:
         texts = payload.get("texts") or {}
         text = texts.get("fr") or texts.get("darija") or ""
         note = await notification.notify_farmer(

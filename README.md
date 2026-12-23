@@ -144,7 +144,7 @@ Five people build it, at the same level. Module M352, Advanced AI Engineering.
 
 ## Users
 
-**Farmer.** Registers, draws a plot, enters the citrus stage, irrigation method, last watering, and an optional spray product. Reads today’s card. Asks a question on the site or on Telegram. Receives a message when the instruction changes, if they opted in.
+**Farmer.** Registers, draws a plot, enters the citrus stage, irrigation method, last watering, and an optional spray product. Reads today’s card. Asks a question on the site or on Telegram. The opted-in demo account receives a Telegram message after every recommendation run.
 
 **Advisor.** A cooperative or ORMVA adviser follows many plots: a vigor map, a visit list, and a season water total.
 
@@ -273,7 +273,7 @@ flowchart TD
 3. Agronomy computes ET0, ETc, the deficit, the gross irrigation, the risk alert, and the spray decision.
 4. The validator sets `show_dose` or `needs_check`, and allows or blocks the spray.
 5. Explication writes the three texts. Interface adds the voice note.
-6. The row is stored. The web card updates. A notification sends when the instruction changed and the farmer opted in. An inbound Telegram question uses the same Ask Qatra path.
+6. The row is stored. The web card updates. The opted-in demo account receives a Telegram instruction after every run. An inbound Telegram question uses the same Ask Qatra path.
 
 `POST /plots/{id}/recommendation` runs the same pipeline for one plot, so a demo does not wait for midnight.
 
@@ -407,7 +407,7 @@ Advisor site:
 Telegram / web notifications:
 
 - Opt-in on the form.
-- Outbound text is the validated explanation when the instruction changes.
+- Outbound text is the deterministic, multilingual explanation after every opted-in demo recommendation run.
 - A Darija voice note is attached when synthesis returns audio. The text is always included.
 - Inbound text is answered by Ask Qatra for that phone’s plot.
 

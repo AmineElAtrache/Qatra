@@ -165,7 +165,7 @@ sequenceDiagram
     A-->>U: Stored ID, payload and derived season totals
 ```
 
-The current orchestrator awaits weather and satellite sequentially. It does not concurrently fan out provider requests. The daily worker calls the same orchestrator but has its own persistence wrapper. Manual and worker paths notify only when the farmer opted in and the status changed; a changed amount with unchanged status does not currently generate a new notification.
+The current orchestrator awaits weather and satellite sequentially. It does not concurrently fan out provider requests. The daily worker calls the same orchestrator but has its own persistence wrapper. With Telegram configured, manual and worker paths notify after every recommendation run for opted-in users; the shared demo chat remains restricted to the configured demo-account email.
 
 Source: [orchestrator](../backend/app/services/orchestrator.py), [recommendation routes](../backend/app/api/v1/recommendations.py), [worker](../backend/app/workers/daily.py).
 
@@ -325,7 +325,7 @@ The active `explain.py` uses deterministic templates. It probes Ollama but does 
 
 The web Ask route passes the authorized recommendation payload directly to the answer function. It also writes a snapshot for the prototype offline channel path. Runtime snapshots now default to `backend/artifacts/last_stored_state.json`, keeping dynamic data outside committed source files.
 
-**Messaging limitation:** inbound Telegram and WhatsApp handlers still use a global latest snapshot, without mapping the sender to an authorized farmer/plot. They do not implement a complete Ask Qatra conversation over Telegram. Outbound Telegram notifications are separate: with `NOTIFICATION_CHANNEL=telegram`, opted-in farmers receive status-change recommendations; their own `telegram_chat_id` is preferred, while the shared demo chat is restricted to `TELEGRAM_DEMO_ACCOUNT_EMAIL`. Messages use `TELEGRAM_LANGUAGE` (Darija by default). Missing bot credentials or a destination produce a failed message status rather than silently switching channels.
+**Messaging limitation:** inbound Telegram and WhatsApp handlers still use a global latest snapshot, without mapping the sender to an authorized farmer/plot. They do not implement a complete Ask Qatra conversation over Telegram. Outbound Telegram notifications are separate: with `NOTIFICATION_CHANNEL=telegram`, opted-in users receive a message after each recommendation run; the shared demo chat is restricted to `TELEGRAM_DEMO_ACCOUNT_EMAIL`. Messages use deterministic templates and `TELEGRAM_LANGUAGE` (Darija by default); the AI model does not proactively generate alerts. Missing bot credentials or a destination produce a failed message status rather than silently switching channels.
 
 The local notes contain project-maintained reference excerpts. Their presence should not be described as complete ingestion of authoritative FAO or INRA publications. The unused `services/explanation.py` and mock data are legacy/demo code; the live routes call `services/explain.py`.
 
