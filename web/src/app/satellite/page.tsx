@@ -224,7 +224,7 @@ function SatelliteWorkspace({ session }: { session: Session }) {
           <span className="satellite-eyebrow">
             <Satellite size={16} /> OBSERVATION SATELLITE
           </span>
-          <h1>Suivez l'évolution de votre parcelle</h1>
+          <h1>Suivez l&apos;évolution de votre parcelle</h1>
           <p>
             Suivez la végétation et son humidité spectrale avec les observations satellites disponibles.
           </p>
@@ -331,7 +331,10 @@ function Analysis({
   const validRange = Boolean(
     start && end && Number.isFinite(days) && days >= 0 && days <= 364,
   );
-  const acquisitions = report?.available_acquisitions ?? [];
+  const acquisitions = useMemo(
+    () => report?.available_acquisitions ?? [],
+    [report?.available_acquisitions],
+  );
   const farmerAcquisitions = useMemo(() => {
     const byDay = new Map<string, SatelliteAcquisition>();
     for (const item of acquisitions) {
@@ -929,12 +932,10 @@ function PrithviPanel({ token, plotId, onRasterLayer, launchRequest, onActiveJob
     }
     return () => { live = false; };
   }, [job?.analysis_id, job?.technical_status, job?.scientific_status, token, plotId, onRasterLayer]);
-  useEffect(() => {
-    if (!launchRequest || submittedLaunch.current === launchRequest.id) return;
-    submittedLaunch.current = launchRequest.id;
-    void submit(launchRequest);
-  }, [launchRequest]);
-  async function refreshHistory(nextPage = page) { setHistory(await listPrithviAnalyses(token, plotId, nextPage)); setPage(nextPage); }
+  const refreshHistory = useCallback(async (nextPage = page) => {
+    setHistory(await listPrithviAnalyses(token, plotId, nextPage));
+    setPage(nextPage);
+  }, [page, plotId, token]);
   async function selectHistoryAnalysis(id: string) {
     const requestId = ++historySelection.current;
     try {
@@ -957,7 +958,7 @@ function PrithviPanel({ token, plotId, onRasterLayer, launchRequest, onActiveJob
       if (requestId === rasterRequest.current) setError(e instanceof Error ? e.message : "Couche cartographique indisponible");
     } finally { if (requestId === rasterRequest.current) setRasterBusy(false); }
   }
-  async function submit(request: NonNullable<typeof launchRequest>) {
+  const submit = useCallback(async (request: NonNullable<typeof launchRequest>) => {
     setBusy(true); setError(""); onActiveJob(true);
     const startedAt = Date.now();
     try {
@@ -989,7 +990,12 @@ function PrithviPanel({ token, plotId, onRasterLayer, launchRequest, onActiveJob
         } catch { onActiveJob(apiFailure?.status === 0 || !apiFailure); }
       }
     } finally { setBusy(false); }
-  }
+  }, [onActiveJob, plotId, refreshHistory, token]);
+  useEffect(() => {
+    if (!launchRequest || submittedLaunch.current === launchRequest.id) return;
+    submittedLaunch.current = launchRequest.id;
+    void submit(launchRequest);
+  }, [launchRequest, submit]);
   return <section className="panel satellite-prithvi" style={{ marginTop: 24, padding: 24 }}>
     <span className="satellite-eyebrow"><Satellite size={16} /> OBSERVATION DU CONTEXTE</span>
     <h2>Changements inhabituels à proximité</h2>

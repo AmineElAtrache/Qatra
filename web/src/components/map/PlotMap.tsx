@@ -178,7 +178,7 @@ function FitSelection({ plots, selected, rasterOverlay }: { plots: MapPlot[]; se
     } else if (p.point) {
       map.flyTo(p.point, 15, { duration: 0.8 });
     }
-  }, [selected, plots, map, rasterOverlay?.url]);
+  }, [selected, plots, map, rasterOverlay]);
   return null;
 }
 

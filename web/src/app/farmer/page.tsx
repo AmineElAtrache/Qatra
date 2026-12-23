@@ -123,6 +123,7 @@ function Workspace({ session }: { session: Session }) {
 
   const current = plots.find((p) => p.public_id === selected) ?? null;
   const rows = selected ? history[selected] ?? [] : [];
+  const latestRowId = rows[0]?.id;
   const latest = rows[0]?.payload ?? null;
   const editingPlot = plots.find((p) => p.public_id === editing) ?? null;
 
@@ -140,7 +141,7 @@ function Workspace({ session }: { session: Session }) {
     let active = true;
     let objectUrl: string | null = null;
     setSatelliteOverlay(null);
-    if (!selected || !rows[0]) return;
+    if (!selected || !latestRowId) return;
 
     getSatelliteOverlay(session.token, selected)
       .then((overlay) => {
@@ -157,7 +158,7 @@ function Workspace({ session }: { session: Session }) {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [rows[0]?.id, selected, session.token, signOut]);
+  }, [latestRowId, selected, session.token, signOut]);
 
   async function run() {
     if (!current || running) return;

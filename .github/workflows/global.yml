@@ -59,9 +59,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22.18.0"
       - name: Install
-        run: npm install
+        run: npm ci
+      - name: Tests
+        run: npm test
+      - name: Lint
+        run: npm run lint
       - name: Typecheck / build
         run: npm run build
         env:

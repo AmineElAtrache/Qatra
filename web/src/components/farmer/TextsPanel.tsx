@@ -101,7 +101,6 @@ export default function TextsPanel({ rec }: { rec: Recommendation }) {
             key={t.key}
             role="tab"
             aria-selected={lang === t.key}
-            aria-pressed={lang === t.key}
             onClick={() => {
               if (speaking) window.speechSynthesis.cancel();
               setSpeaking(false);
