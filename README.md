@@ -105,11 +105,11 @@ optional services and shutdown behavior are in
 
 ### Remaining — Interface
 
-- [ ] Finish end-to-end parcel editing and explicit recalculation after saving.
-- [ ] Verify satellite workspace dates, comparisons, quality states and all available layers.
-- [ ] Surface API failures and stale analysis; do not silently show empty results.
-- [ ] Connect AI answer/source/fallback metadata once the API shape is agreed.
-- [ ] Verify languages, mobile layout, loading/empty states, history dates and advisor flow.
+- [x] Finish end-to-end parcel editing and explicit recalculation after saving (PR #12; re-verified on `mvp` at 390 px: edit → outdated banner → Recalculer → banner gone).
+- [ ] Verify satellite workspace dates, comparisons, quality states and all available layers. Only the unavailable states were verified (no Earth Engine in the test environment); live dates, comparisons and layers still need the demo machine.
+- [x] Surface API failures and stale analysis; do not silently show empty results. Server unreachable → honest message and "Réessayer" on farmer, Ask and satellite pages, no false "Aucune parcelle"; stale analysis already rejected (409).
+- [x] Connect AI answer/source/fallback metadata once the API shape is agreed (PR #12, #13): language selector, generation mode shown, sources listed when returned.
+- [x] Verify languages, mobile layout, loading/empty states, history dates and advisor flow: Playwright at 390 × 844 on farmer, Ask, satellite, advisor; no horizontal overflow, no unlabelled control, empty states for a new account, dated history, assigned advisor sees the plot, Arabic text right-to-left. Not yet checked on a physical phone.
 
 ### Model scope for this release
 

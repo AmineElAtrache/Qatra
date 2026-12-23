@@ -180,8 +180,11 @@ function SatelliteWorkspace({ session }: { session: Session }) {
   const [selected, setSelected] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
+    setError("");
+    setLoading(true);
     const request =
       session.role === "advisor"
         ? advisorPlots(session.token)
@@ -215,7 +218,7 @@ function SatelliteWorkspace({ session }: { session: Session }) {
     return () => {
       active = false;
     };
-  }, [session.token, session.role, signOut]);
+  }, [session.token, session.role, signOut, attempt]);
   const plot = plots.find((item) => item.public_id === selected);
   return (
     <main className="page satellite-page">
@@ -248,7 +251,10 @@ function SatelliteWorkspace({ session }: { session: Session }) {
       {error && (
         <div className="notice error" role="alert">
           <CircleAlert size={20} />
-          {error}
+          <span style={{ flex: 1 }}>{error}</span>
+          <button className="btn btn-sm" onClick={() => setAttempt((n) => n + 1)}>
+            Réessayer
+          </button>
         </div>
       )}
       {loading ? (
