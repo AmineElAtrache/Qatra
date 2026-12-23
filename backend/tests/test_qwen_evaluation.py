@@ -29,7 +29,7 @@ CASES = [
     ("fr", "Irrigation et pluie utile ?", "full", "llm", "4.7 mm"),
     ("ar", "ما أثر الأمطار الفعالة على الري؟", "full", "llm", "4.7 mm"),
     ("darija", "Chno lfar9 bin ETc w doza?", "full", "llm", "3.15 mm"),
-    ("fr", "ETc et dose brute ?", "full", "llm", "ETc: 3.15 mm"),
+    ("fr", "ETc et dose brute ?", "full", "llm", "besoin en eau"),
     ("ar", "ما هي كفاءة الري؟", "full", "llm", "كفاءة"),
     ("darija", "S9i w chta nafi3a?", "full", "llm", "4.7 mm"),
     ("fr", "Quelle dose ?", "zero", "template", "0 mm"),
@@ -86,7 +86,7 @@ async def run_case(case, monkeypatch):
         if mode == "timeout":
             raise httpx.ReadTimeout("fixture")
         note = data["notes"][0]
-        draft = {"answer": note["answer"], "source_ids": [note["id"]]}
+        draft = {"answer": note["answers"][0], "source_ids": [note["id"]]}
         if mode == "source":
             draft["source_ids"] = ["fake"]
         if mode == "number":
@@ -107,6 +107,8 @@ async def run_case(case, monkeypatch):
     assert reply["source"] == ("local" if route == "llm" else route), case
     assert bool(sent) == (route != "template")
     assert expected in result.answer, result.answer
+    if state == "full" and "ETc" in question:
+        assert "ETc: 3.15 mm" in result.answer and "4.7 mm" in result.answer
     assert not any(t in result.answer for t in ("87.25", "Pulvérisez", "never display"))
     assert bool(reply["sources"]) == (route == "llm")
     if route == "llm":
