@@ -61,6 +61,8 @@ function Workspace({ session }: { session: Session }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // The plot list itself could not be loaded: never show it as an empty account.
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [satelliteOverlay, setSatelliteOverlay] = useState<{
     url: string;
@@ -96,6 +98,7 @@ function Workspace({ session }: { session: Session }) {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setLoadError(null);
     try {
       const list = withoutDemoPlot(await listPlots(session.token));
       setPlots(list);
@@ -106,7 +109,7 @@ function Workspace({ session }: { session: Session }) {
       setHistory(Object.fromEntries(entries));
       setSelected((cur) => (cur && list.some((plot) => plot.public_id === cur) ? cur : list[0]?.public_id ?? null));
     } catch (e) {
-      handleError(e, setError);
+      handleError(e, setLoadError);
     } finally {
       setLoading(false);
     }
@@ -483,6 +486,15 @@ function Workspace({ session }: { session: Session }) {
                 {loading ? (
                   <div className="empty">
                     <LoaderCircle className="spin" size={22} />
+                  </div>
+                ) : loadError ? (
+                  <div className="empty" role="alert">
+                    <CircleAlert size={26} />
+                    <strong>Vos parcelles n&apos;ont pas pu être chargées</strong>
+                    <span className="small">{loadError}</span>
+                    <button className="btn btn-sm" onClick={load}>
+                      <RefreshCw size={15} /> Réessayer
+                    </button>
                   </div>
                 ) : plots.length === 0 ? (
                   <div className="empty">

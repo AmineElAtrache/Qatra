@@ -94,6 +94,17 @@ pests and spots on leaves and fruit.
 When `complete` is false, say "over the {days_counted} days recorded", not
 "this season".
 
+## 6. Scientific review log (23 Dec 2026)
+
+| Item reviewed | Result |
+| --- | --- |
+| Prithvi farmer report (`prithvi_pdf.py`) | OK: says "not a diagnosis of crop health" and "check the soil before changing irrigation". |
+| Ask Qatra templates (`ask/templates.py`) | OK: dose only when `show_dose`; ETc and dose labelled apart; fungal risk stated as a risk; no disease named. |
+| Ask Qatra model prompt (`ask/providers.py`) | OK: the model never sees numbers (placeholders), any number in its draft is rejected. |
+| FAO/INRA reference pages (`backend/knowledge/`) | **Fixed**: fungal rule, effective-rain rule, Kc source, spray threshold and rate now match the engine. Locked by `test_agronomy_knowledge.py`. |
+| Ask reason codes (`grounding.py`, Explanation seat) | To fix by Explanation: `invalid_rain`, `invalid_et0`, `invalid_wind` are not mapped, so Ask says "no specific reason" when the reason is known. |
+| `explanation.py` (Oct prototype, Explanation seat) | Not used by the app (only its own test). Contains wrong claims ("soil has enough moisture", hours of irrigation, mildew in Darija). Recommend deleting it. |
+
 ## Sources
 
 - Allen R.G., Pereira L.S., Raes D., Smith M. (1998). *Crop evapotranspiration*,

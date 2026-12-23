@@ -91,7 +91,7 @@ async function call<T>(path: string, init: RequestInit = {}, token?: string): Pr
   try {
     r = await fetch(`${API}/api/v1${path}`, { ...init, headers, cache: "no-store" });
   } catch {
-    throw new ApiError(0, "Connexion temporairement indisponible. Le dernier état enregistré est conservé.");
+    throw new ApiError(0, "Serveur Qatra injoignable. Vérifiez votre connexion, puis réessayez.");
   }
   if (!r.ok) {
     let detail = r.statusText;

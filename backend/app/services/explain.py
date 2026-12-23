@@ -16,7 +16,7 @@ from agent_ai_ask.core.messages import GREETING as _GREETING, INTRODUCTION as _I
 from agent_ai_ask.core.models import LANGUAGES, Intent
 from agent_ai_ask.core.routing import IntentRouter
 from app.services.ask.providers import _llm_rephrase, _numbers, _valid_draft
-from app.services.ask import telemetry
+from app.services.ask import telemetry, qwen
 from app.services.ask.templates import (
     _NO_RECOMMENDATION, _REFERENCES, _dose, _irrigation_fields,
     _missing_text, _spray_text, _template, template_texts,
@@ -129,7 +129,8 @@ async def ask_qatra(
     last_payload: dict[str, Any] | None = None,
     language: str | None = None,
     *, intent: Intent | None = None, context: dict | None = None,
-) -> dict[str, str]:
+    profile: dict | None = None,
+) -> dict[str, Any]:
     """Unified Ask handler for app and messaging webhooks."""
     introduction = IntentRouter.detect_introduction(question)
     if introduction:
@@ -140,6 +141,12 @@ async def ask_qatra(
                 "note": "Local introduction"}
     language = IntentRouter.detect_language(question, language)
     topic = intent or IntentRouter.classify(question)
+    if qwen.enabled():
+        if qwen.limited(question) or topic == Intent.CONVERSATION:
+            return await qwen.respond(knowledge_dir(), question, language, topic, {}, _HELP, None)
+        if topic == Intent.GREETING:
+            return {**_GREETING, "language": language, "answer": _GREETING[language],
+                    "source": "template", "note": "Greeting"}
     if topic in (Intent.GREETING, Intent.CONVERSATION):
         return await _reply(question, language, _GREETING if topic == Intent.GREETING else _HELP, conversation=True)
     if last_payload is None:
@@ -158,10 +165,12 @@ async def ask_qatra(
         texts = spray
     else:
         texts = {lang: _template(payload, lang, irrigation_only=topic == "irrigation") for lang in LANGUAGES}
-        if topic in _REFERENCES and not missing_inputs(payload, "en"):
+        if not qwen.enabled() and topic in _REFERENCES and not missing_inputs(payload, "en"):
             path, summary = _REFERENCES[topic]
             if (knowledge_dir() / path).is_file() and (topic != "irrigation" or _dose(payload) is not None):
                 texts = {lang: f"{text} {summary[lang]}" for lang, text in texts.items()}
+    if qwen.enabled():
+        return await qwen.respond(knowledge_dir(), question, language, topic, payload, texts, profile)
     # Spray restrictions are separate from irrigation. They never enter the
     # model prompt and cannot be changed by an irrigation explanation.
     fields = _irrigation_fields(payload, language) if topic == "irrigation" else {}

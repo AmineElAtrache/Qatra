@@ -90,11 +90,11 @@ optional services and shutdown behavior are in
 
 ### Remaining — Agronomy
 
-- [ ] Audit missing rainfall, ET0, zero values and dose-display eligibility together.
-- [ ] Verify formulas, units, efficiency, repeatability and seasonal completeness.
-- [ ] Test missing/stale inputs, unknown stage/method and spraying restrictions.
-- [ ] Review satellite-change wording and AI answers for scientific correctness.
-- [ ] Distinguish estimated need/advised water from actual measured consumption.
+- [x] Audit missing rainfall, ET0, zero values and dose-display eligibility together; missing rain blocks the dose, 0 mm does not (PR #11, `backend/tests/test_agronomy_final.py`).
+- [x] Verify formulas, units, efficiency, repeatability and seasonal completeness: ETc 3.15 mm, FAO-56 Example 18 ET0 ≈ 3.9 mm/day, replay and season counters (`backend/tests/test_engine.py`, `backend/tests/test_agronomy_final.py`).
+- [x] Test missing/stale inputs, unknown stage/method and spraying restrictions (PR #11, `backend/tests/test_agronomy_final.py`).
+- [x] Review satellite-change wording and AI answers for scientific correctness: wording guide (`docs/agronomy-interpretation.md`), FAO/INRA reference pages aligned with the engine and locked by `backend/tests/test_agronomy_knowledge.py`.
+- [x] Distinguish estimated need/advised water from actual measured consumption (`etc_mm`, `water_advised_mm`, `water_applied_mm`; PR #11).
 
 ### Remaining — Explanation / AI
 
@@ -107,11 +107,11 @@ optional services and shutdown behavior are in
 
 ### Remaining — Interface
 
-- [ ] Finish end-to-end parcel editing and explicit recalculation after saving.
-- [ ] Verify satellite workspace dates, comparisons, quality states and all available layers.
-- [ ] Surface API failures and stale analysis; do not silently show empty results.
-- [ ] Connect AI answer/source/fallback metadata once the API shape is agreed.
-- [ ] Verify languages, mobile layout, loading/empty states, history dates and advisor flow.
+- [x] Finish end-to-end parcel editing and explicit recalculation after saving (PR #12; re-verified on `mvp` at 390 px: edit → outdated banner → Recalculer → banner gone).
+- [ ] Verify satellite workspace dates, comparisons, quality states and all available layers. Only the unavailable states were verified (no Earth Engine in the test environment); live dates, comparisons and layers still need the demo machine.
+- [x] Surface API failures and stale analysis; do not silently show empty results. Server unreachable → honest message and "Réessayer" on farmer, Ask and satellite pages, no false "Aucune parcelle"; stale analysis already rejected (409).
+- [x] Connect AI answer/source/fallback metadata once the API shape is agreed (PR #12, #13): language selector, generation mode shown, sources listed when returned.
+- [x] Verify languages, mobile layout, loading/empty states, history dates and advisor flow: Playwright at 390 × 844 on farmer, Ask, satellite, advisor; no horizontal overflow, no unlabelled control, empty states for a new account, dated history, assigned advisor sees the plot, Arabic text right-to-left. Not yet checked on a physical phone.
 
 ### Model scope for this release
 
