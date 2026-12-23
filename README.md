@@ -88,11 +88,11 @@ optional services and shutdown behavior are in
 
 ### Remaining — Agronomy
 
-- [ ] Audit missing rainfall, ET0, zero values and dose-display eligibility together.
-- [ ] Verify formulas, units, efficiency, repeatability and seasonal completeness.
-- [ ] Test missing/stale inputs, unknown stage/method and spraying restrictions.
-- [ ] Review satellite-change wording and AI answers for scientific correctness.
-- [ ] Distinguish estimated need/advised water from actual measured consumption.
+- [x] Audit missing rainfall, ET0, zero values and dose-display eligibility together; missing rain blocks the dose, 0 mm does not (PR #11, `backend/tests/test_agronomy_final.py`).
+- [x] Verify formulas, units, efficiency, repeatability and seasonal completeness: ETc 3.15 mm, FAO-56 Example 18 ET0 ≈ 3.9 mm/day, replay and season counters (`backend/tests/test_engine.py`, `backend/tests/test_agronomy_final.py`).
+- [x] Test missing/stale inputs, unknown stage/method and spraying restrictions (PR #11, `backend/tests/test_agronomy_final.py`).
+- [x] Review satellite-change wording and AI answers for scientific correctness: wording guide (`docs/agronomy-interpretation.md`), FAO/INRA reference pages aligned with the engine and locked by `backend/tests/test_agronomy_knowledge.py`.
+- [x] Distinguish estimated need/advised water from actual measured consumption (`etc_mm`, `water_advised_mm`, `water_applied_mm`; PR #11).
 
 ### Remaining — Explanation / AI
 
