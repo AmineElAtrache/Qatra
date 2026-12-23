@@ -50,11 +50,14 @@ function Chat({ session }: { session: Session }) {
   const [language, setLanguage] = useState<AskLanguage | "">("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [plotsError, setPlotsError] = useState<string | null>(null);
+  const [plotsAttempt, setPlotsAttempt] = useState(0);
   const end = useRef<HTMLDivElement>(null);
   // State updates are async: a ref blocks a second submit in the same tick (double tap, Enter + click).
   const inFlight = useRef(false);
 
   useEffect(() => {
+    setPlotsError(null);
     listPlots(session.token)
       .then((list) => {
         const live = withoutDemoPlot(list);
@@ -62,8 +65,8 @@ function Chat({ session }: { session: Session }) {
         const requested = new URLSearchParams(window.location.search).get("plot");
         setPlotId(cur => live.find(p => p.public_id === (cur || requested))?.public_id ?? live[0]?.public_id ?? "");
       })
-      .catch((e) => (e instanceof ApiError && e.status === 401 ? signOut() : setError(e.message)));
-  }, [session.token, signOut]);
+      .catch((e) => (e instanceof ApiError && e.status === 401 ? signOut() : setPlotsError(e.message)));
+  }, [session.token, signOut, plotsAttempt]);
 
   useEffect(() => {
     if (!plotId) return;
@@ -202,7 +205,16 @@ function Chat({ session }: { session: Session }) {
       </aside>
       <section className={styles.conversation} aria-label="Discussion">
         <div className="chat" aria-live="polite">
-          {!loading && msgs.length === 0 && (
+          {plotsError && (
+            <div className="notice error" role="alert">
+              <CircleAlert size={18} />
+              <span style={{ flex: 1 }}>Vos parcelles n&apos;ont pas pu être chargées. {plotsError}</span>
+              <button className="btn btn-sm" onClick={() => setPlotsAttempt((n) => n + 1)}>
+                Réessayer
+              </button>
+            </div>
+          )}
+          {!plotsError && !loading && msgs.length === 0 && (
             <div className={styles.welcome}>
               <Droplets size={32} />
               <h2>{plotId ? "Que souhaitez-vous savoir ?" : "Ajoutez une parcelle pour commencer"}</h2>
