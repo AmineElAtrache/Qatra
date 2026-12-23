@@ -130,7 +130,7 @@ Le fichier `docs/contract.json` est la forme commune. Un nom de champ ne change 
   "kc": 0.75,
   "etc_mm": 3.15,
   "effective_rain_mm": 1.5,
-  "gross_irrigation_mm": 4.7,
+  "gross_irrigation_mm": 1.83,
   "ndvi": 0.68,
   "ndvi_observed_at": "2026-10-11",
   "valid_pixel_pct": 86,

@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -90,47 +91,57 @@ def parse_open_meteo(data: dict[str, Any], *, fetched_at: str | None = None) -> 
     hourly = data.get("hourly") or {}
     offset = int(data.get("utc_offset_seconds") or 0)
 
-    t_max = _first(daily.get("temperature_2m_max"))
-    t_min = _first(daily.get("temperature_2m_min"))
-    rs = _first(daily.get("shortwave_radiation_sum"))
-    rain = _first(daily.get("precipitation_sum"))
-    et0_om = _first(daily.get("et0_fao_evapotranspiration"))
+    t_max = _first_float(daily.get("temperature_2m_max"), minimum=-60.0, maximum=60.0)
+    t_min = _first_float(daily.get("temperature_2m_min"), minimum=-60.0, maximum=60.0)
+    if t_max is not None and t_min is not None and t_max < t_min:
+        t_max = t_min = None
+    rs = _first_float(daily.get("shortwave_radiation_sum"), minimum=0.0)
+    rain = _first_float(daily.get("precipitation_sum"), minimum=0.0)
+    et0_om = _first_float(daily.get("et0_fao_evapotranspiration"), minimum=0.0)
     day = _first(daily.get("time"))
 
-    rh = _clean(hourly.get("relative_humidity_2m"))
-    wind_h = _clean(hourly.get("wind_speed_10m"))
+    rh = _clean(hourly.get("relative_humidity_2m"), minimum=0.0, maximum=100.0)
+    wind_h = _clean(hourly.get("wind_speed_10m"), minimum=0.0)
     rh_max = max(rh) if rh else None
     rh_min = min(rh) if rh else None
     wind_mean = round(sum(wind_h) / len(wind_h), 2) if wind_h else None
 
-    lat = data.get("latitude")
-    elevation = data.get("elevation")
+    lat = _float(data.get("latitude"), minimum=-90.0, maximum=90.0)
+    elevation = _float(data.get("elevation"))
+    day_of_year = None
+    if isinstance(day, str):
+        try:
+            day_of_year = date.fromisoformat(day).timetuple().tm_yday
+        except ValueError:
+            pass
 
     et0: float | None = None
     source: str | None = None
-    if None not in (t_max, t_min, rs, rh_max, rh_min, wind_mean, lat, day):
-        et0 = et0_penman_monteith(
+    if None not in (t_max, t_min, rs, rh_max, rh_min, wind_mean, lat, day_of_year):
+        calculated_et0 = et0_penman_monteith(
             t_max_c=t_max,
             t_min_c=t_min,
             rs_mj=rs,
             u2_ms=wind_speed_2m(kmh_to_ms(wind_mean), 10.0),
-            lat_deg=float(lat),
-            day_of_year=date.fromisoformat(day).timetuple().tm_yday,
+            lat_deg=lat,
+            day_of_year=day_of_year,
             elevation_m=float(elevation or 0.0),
             rh_max_pct=rh_max,
             rh_min_pct=rh_min,
         )
-        source = "penman_monteith"
-    elif et0_om is not None:
-        et0 = round(float(et0_om), 2)
+        if math.isfinite(calculated_et0):
+            et0 = calculated_et0
+            source = "penman_monteith"
+    if et0 is None and et0_om is not None:
+        et0 = et0_om
         source = "open_meteo_et0"
 
     return WeatherObservation(
-        temperature_c=current.get("temperature_2m"),
-        humidity_pct=current.get("relative_humidity_2m"),
-        wind_kmh=_float(current.get("wind_speed_10m")),
-        rain_mm=_float(rain),
-        radiation_mj=_float(rs),
+        temperature_c=_float(current.get("temperature_2m"), minimum=-60.0, maximum=60.0),
+        humidity_pct=_float(current.get("relative_humidity_2m"), minimum=0.0, maximum=100.0),
+        wind_kmh=_float(current.get("wind_speed_10m"), minimum=0.0),
+        rain_mm=rain,
+        radiation_mj=rs,
         et0_mm_day=et0,
         et0_source=source,
         observed_at=_to_utc_iso(current.get("time"), offset),
@@ -188,14 +199,46 @@ def _first(values: Any) -> Any:
     return None
 
 
-def _clean(values: Any) -> list[float]:
+def _clean(
+    values: Any,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> list[float]:
     if not isinstance(values, list):
         return []
-    return [float(v) for v in values if v is not None]
+    cleaned = (_float(value, minimum=minimum, maximum=maximum) for value in values)
+    return [value for value in cleaned if value is not None]
 
 
-def _float(v: Any) -> float | None:
-    return float(v) if v is not None else None
+def _first_float(
+    values: Any,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float | None:
+    return _float(_first(values), minimum=minimum, maximum=maximum)
+
+
+def _float(
+    value: Any,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    if minimum is not None and number < minimum:
+        return None
+    if maximum is not None and number > maximum:
+        return None
+    return number
 
 
 def _to_utc_iso(local_time: str | None, offset_seconds: int) -> str | None:

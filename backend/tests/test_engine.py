@@ -256,6 +256,37 @@ def test_parse_open_meteo_falls_back_to_their_et0():
     assert obs.et0_mm_day == 3.1
 
 
+@pytest.mark.parametrize("humidity", [float("nan"), 101.0])
+def test_parse_open_meteo_discards_invalid_humidity(humidity):
+    data = {
+        **OPEN_METEO_SAMPLE,
+        "hourly": {
+            **OPEN_METEO_SAMPLE["hourly"],
+            "relative_humidity_2m": [humidity] * 24,
+        },
+    }
+    obs = parse_open_meteo(data)
+    assert obs.et0_source == "open_meteo_et0"
+    assert obs.et0_mm_day == 3.1
+    assert obs.rh_max_pct is None
+
+
+def test_parse_open_meteo_discards_inverted_temperature_range():
+    data = {
+        **OPEN_METEO_SAMPLE,
+        "daily": {
+            **OPEN_METEO_SAMPLE["daily"],
+            "temperature_2m_max": [12.0],
+            "temperature_2m_min": [25.0],
+        },
+    }
+    obs = parse_open_meteo(data)
+    assert obs.et0_source == "open_meteo_et0"
+    assert obs.et0_mm_day == 3.1
+    assert obs.t_max_c is None
+    assert obs.t_min_c is None
+
+
 def test_parse_open_meteo_nothing_stays_null():
     obs = parse_open_meteo({})
     assert obs.et0_mm_day is None
@@ -361,7 +392,13 @@ def test_replay_of_contract_sample_keeps_etc_315():
 
     contract = Path(__file__).resolve().parents[2] / "docs" / "contract.json"
     payload = json.loads(contract.read_text(encoding="utf-8"))
-    assert run_agronomy(replay_input(payload)).etc_mm == 3.15
+    result = run_agronomy(replay_input(payload))
+    assert result.etc_mm == payload["etc_mm"] == 3.15
+    assert result.gross_irrigation_mm == payload["gross_irrigation_mm"] == 1.83
+    assert payload["season"]["water_advised_mm"] == result.gross_irrigation_mm
+    assert payload["season"]["water_advised_m3"] == round(
+        result.gross_irrigation_mm * payload["area_ha"] * 10, 2
+    ) == 21.96
 
 
 def test_replay_keeps_missing_inputs_missing():
