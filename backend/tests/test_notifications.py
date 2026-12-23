@@ -14,7 +14,12 @@ from app.main import app
 
 
 @pytest.fixture
-def setup():
+def setup(monkeypatch):
+    from app.services import notification
+
+    monkeypatch.setattr(notification.settings, "notification_channel", "web")
+    monkeypatch.setattr(notification.settings, "telegram_bot_token", "")
+    monkeypatch.setattr(notification.settings, "telegram_chat_id", "")
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     factory = sessionmaker(engine, expire_on_commit=False)

@@ -54,11 +54,14 @@ async def create_recommendation(
     )
 
     if farmer.notify_opt_in and previous_status != payload.get("status"):
-        text = (payload.get("texts") or {}).get("fr") or ""
+        texts = payload.get("texts") or {}
+        text = texts.get("fr") or texts.get("darija") or ""
         note = await notification.notify_farmer(
-            channel="web",
+            channel=None,
             telegram_chat_id=farmer.telegram_chat_id,
+            recipient_email=farmer.email,
             text=text,
+            localized_texts=texts,
         )
         payload["notification"] = note
         db.add(
@@ -67,8 +70,8 @@ async def create_recommendation(
                 plot_id=plot.id,
                 channel=note.get("channel", "web"),
                 direction="outbound",
-                body=text,
-                status="delivered" if note.get("delivered") else "queued",
+                body=note.get("text", text),
+                status=notification.delivery_status(note),
             )
         )
 

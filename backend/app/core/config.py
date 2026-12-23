@@ -3,6 +3,7 @@ import ipaddress
 import math
 from pathlib import Path
 import re
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
@@ -50,6 +51,9 @@ class Settings(BaseSettings):
     knowledge_dir: str = "knowledge"
     last_stored_state_path: str = "artifacts/last_stored_state.json"
     telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    telegram_demo_account_email: str = ""
+    telegram_language: Literal["en", "fr", "ar", "darija"] = "darija"
     telegram_webhook_secret: str = ""
     whatsapp_verify_token: str = ""
     whatsapp_app_secret: str = ""

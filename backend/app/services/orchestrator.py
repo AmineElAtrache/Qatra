@@ -109,11 +109,14 @@ async def run_recommendation(
     payload["texts"] = await explain.explain(payload)
 
     if notify and notify.get("opt_in"):
-        text = (payload.get("texts") or {}).get("fr") or (payload.get("texts") or {}).get("darija") or ""
+        texts = payload.get("texts") or {}
+        text = texts.get("fr") or texts.get("darija") or ""
         payload["notification"] = await notification.notify_farmer(
             channel=notify.get("channel"),
             telegram_chat_id=notify.get("telegram_chat_id"),
+            recipient_email=notify.get("recipient_email"),
             text=text,
+            localized_texts=texts,
         )
 
     return payload

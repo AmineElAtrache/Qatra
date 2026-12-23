@@ -325,7 +325,7 @@ The active `explain.py` uses deterministic templates. It probes Ollama but does 
 
 The web Ask route passes the authorized recommendation payload directly to the answer function. It also writes a snapshot for the prototype offline channel path. Runtime snapshots now default to `backend/artifacts/last_stored_state.json`, keeping dynamic data outside committed source files.
 
-**Messaging limitation:** the Telegram and WhatsApp handlers still use a global latest snapshot, without mapping the sender to an authorized farmer/plot. They return answers in the webhook HTTP response; they do not implement a complete outbound conversational reply workflow. This is suitable only as an explicitly controlled prototype, not multi-user messaging. The independent Telegram text-sending adapter exists, but regular recommendation and daily-worker wrappers currently select the web notification channel.
+**Messaging limitation:** inbound Telegram and WhatsApp handlers still use a global latest snapshot, without mapping the sender to an authorized farmer/plot. They do not implement a complete Ask Qatra conversation over Telegram. Outbound Telegram notifications are separate: with `NOTIFICATION_CHANNEL=telegram`, opted-in farmers receive status-change recommendations; their own `telegram_chat_id` is preferred, while the shared demo chat is restricted to `TELEGRAM_DEMO_ACCOUNT_EMAIL`. Messages use `TELEGRAM_LANGUAGE` (Darija by default). Missing bot credentials or a destination produce a failed message status rather than silently switching channels.
 
 The local notes contain project-maintained reference excerpts. Their presence should not be described as complete ingestion of authoritative FAO or INRA publications. The unused `services/explanation.py` and mock data are legacy/demo code; the live routes call `services/explain.py`.
 
@@ -396,7 +396,7 @@ The base Compose configuration is for development: hot reload, bind mounts, defa
 | `SATELLITE_OVERLAY_DIR` | Local PNG artifact directory |
 | `KNOWLEDGE_DIR`, `LAST_STORED_STATE_PATH` | Markdown reference directory and runtime snapshot |
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Optional model-runtime settings; active path only probes health |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` | Optional Telegram configuration |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_DEMO_ACCOUNT_EMAIL`, `TELEGRAM_LANGUAGE`, `TELEGRAM_WEBHOOK_SECRET` | Optional Telegram sending and webhook configuration; the shared demo destination is email-allowlisted |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | Optional webhook verification/signature checks |
 | `NOTIFICATION_CHANNEL`, `SPEECH_BACKEND` | Channel default and speech setting; current browser speech is implemented in the UI |
 | `POSTGRES_IMAGE`, `GRAFANA_ADMIN_PASSWORD` | Optional DB image and monitoring login configuration |

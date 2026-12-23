@@ -18,7 +18,12 @@ from app.services import notification
 router = APIRouter()
 
 LIST_LIMIT = 30
-TEST_TEXT = "Test Qatra : les notifications fonctionnent. Vous recevrez ici la recommandation quand elle change."
+TEST_TEXTS = {
+    "en": "Qatra test: notifications are working. You will receive a message here when a recommendation changes.",
+    "fr": "Test Qatra : les notifications fonctionnent. Vous recevrez ici un message si la recommandation change.",
+    "ar": "اختبار قطرة: الإشعارات تعمل. ستتلقى هنا رسالة عند تغيّر التوصية.",
+    "darija": "Test dyal Qatra: tanbihat Telegram khdamin. Ghadi twslk hna ila tbeddlat tawsiya.",
+}
 
 
 def _out(m: Message, plot_ids: dict[int, str]) -> dict:
@@ -57,17 +62,23 @@ async def send_test_notification(
     note = await notification.notify_farmer(
         channel=None,
         telegram_chat_id=user.telegram_chat_id,
-        text=TEST_TEXT,
+        recipient_email=user.email,
+        text=TEST_TEXTS["fr"],
+        localized_texts=TEST_TEXTS,
     )
+    text = note.get("text", TEST_TEXTS["fr"])
     row = Message(
         farmer_id=user.id,
         plot_id=None,
         channel=note.get("channel", "web"),
         direction="outbound",
-        body=TEST_TEXT,
-        status="delivered" if note.get("delivered") else "queued",
+        body=text,
+        status=notification.delivery_status(note),
     )
     db.add(row)
     db.commit()
     db.refresh(row)
-    return _out(row, {})
+    response = _out(row, {})
+    if note.get("error"):
+        response["delivery_error"] = note["error"]
+    return response

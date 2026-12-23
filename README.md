@@ -16,8 +16,9 @@ Checkboxes represent remaining work, not completed features.
   Live availability depends on credentials, project permissions and image quality.
 - Ask Qatra currently uses deterministic grounded multilingual answers. Ollama
   configuration exists, but Qwen generation and BM25 integration are remaining work.
-- In-app notifications and browser speech exist. Full multi-user messaging and
-  server-generated voice notes are not final-release commitments.
+- In-app notifications and optional, demo-account-only Telegram delivery are
+  wired; activation requires local Bot API credentials. Full multi-user
+  messaging and server-generated voice notes are not final-release commitments.
 
 ### Remaining — Backend (your seat)
 
@@ -104,6 +105,19 @@ Follow the [Earth Engine startup guide](docs/satellite-earth-engine.md) for live
 imagery. Credentials, `.env` and local databases do not transfer through Git.
 `make up` preserves the GEE override when configured; bare `docker compose up`
 does not automatically select the specially named GEE override file.
+
+### Telegram demo notifications
+
+Telegram delivery is optional and disabled by default. To send recommendation
+updates and test notifications to the seeded demo farmer only, rotate the bot
+token if it has been exposed, then set `TELEGRAM_BOT_TOKEN`,
+`TELEGRAM_CHAT_ID`, `TELEGRAM_DEMO_ACCOUNT_EMAIL=farmer@example.com`, and
+`TELEGRAM_LANGUAGE=darija` in the ignored local `.env`. Set
+`NOTIFICATION_CHANNEL=telegram` after the bot token and chat ID are configured.
+Open the bot and send `/start` before testing; the demo farmer must have
+notifications opted in. Never commit `.env` or paste bot tokens into GitHub.
+For other accounts, store their own Telegram chat ID instead of routing their
+messages to the shared demo chat.
 
 The remaining sections describe the original product vision and project
 background; they must not be read as proof that every planned feature exists.
