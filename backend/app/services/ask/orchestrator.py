@@ -8,7 +8,7 @@ from agent_ai_ask.core.models import AskResult, Intent
 from agent_ai_ask.core.routing import IntentRouter
 
 from app.services import explain
-from app.services.ask import telemetry
+from app.services.ask import telemetry, qwen
 from app.services.ask.dialogue import WINDOW, decode, exchange, redact
 from app.services.ask.memory import recall
 
@@ -49,7 +49,7 @@ class AskOrchestrator:
 
     async def ask(
         self, question: str, language: str | None = None, payload: dict[str, Any] | None = None,
-        *, recommendation_id: int | None = None,
+        *, recommendation_id: int | None = None, profile: dict | None = None,
     ) -> AskResult:
         original = question.strip()
         question = IntentRouter.clean_question(original)
@@ -66,8 +66,8 @@ class AskOrchestrator:
         model_lookup = False
         context = {"name_available": bool(self.name), "recent_turns": list(self.history),
                    "last_plot_topic": self.last_topic}
-        reply = recall(question, lang, self.name, self.questions) if not self.history else None
-        if self.history and topic in (Intent.CONVERSATION, Intent.GREETING):
+        reply = recall(question, lang, self.name, self.questions) if not self.history and not qwen.enabled() else None
+        if self.history and not qwen.enabled() and topic in (Intent.CONVERSATION, Intent.GREETING):
             detected = IntentRouter.detect_language(question, lang)
             decision = None
             if provider:
@@ -95,6 +95,7 @@ class AskOrchestrator:
                 redact(question, self.name) if drafting else question,
                 last_payload=payload or {}, language=lang, intent=topic,
                 context=context if drafting else None,
+                profile={**(profile or {}), "recommendation_id": recommendation_id},
             )
         # Persist attribution with the reply. A model may select a lookup even
         # when the final wording comes entirely from the local renderer.
