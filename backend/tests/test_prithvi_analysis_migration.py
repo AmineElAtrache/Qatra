@@ -68,9 +68,10 @@ def test_revision_identifier_parent_and_graph_have_one_head():
     config = Config()
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["0007_prithvi_analyses"]
+    assert script.get_heads() == ["0008_telegram_account_linking"]
     revision = script.get_revision("0007_prithvi_analyses")
     assert revision.down_revision == "0006_ask_metrics"
+    assert script.get_revision("0008_telegram_account_linking").down_revision == revision.revision
     revisions = list(script.walk_revisions())
     revision_ids = [item.revision for item in revisions]
     assert len(revision_ids) == len(set(revision_ids))

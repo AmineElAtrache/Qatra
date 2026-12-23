@@ -226,6 +226,14 @@ export const listNotifications = (token: string) => call<AppNotification[]>("/no
 export const sendTestNotification = (token: string) =>
   call<AppNotification>("/notifications/test", { method: "POST" }, token);
 
+export type TelegramLinkStatus = { connected: boolean; notifications_enabled: boolean };
+export const getTelegramLinkStatus = (token: string) =>
+  call<TelegramLinkStatus>("/telegram/link", {}, token);
+export const createTelegramLink = (token: string) =>
+  call<{ url: string; expires_in_seconds: number }>("/telegram/link", { method: "POST" }, token);
+export const disconnectTelegram = (token: string) =>
+  call<TelegramLinkStatus>("/telegram/link", { method: "DELETE" }, token);
+
 /** Lets any screen ask the bell to refresh (e.g. after "Calculer aujourd'hui"). */
 export const NOTIFY_EVENT = "qatra:notifications";
 export function pingNotifications() {

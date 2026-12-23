@@ -22,7 +22,17 @@ async def notify_farmer(
     localized_texts: Mapping[str, str] | None = None,
     audio_path: str | None = None,
 ) -> dict[str, Any]:
-    ch = channel or settings.notification_channel
+    demo_recipient = (
+        recipient_email
+        and settings.telegram_demo_account_email
+        and recipient_email.casefold() == settings.telegram_demo_account_email.casefold()
+        and settings.telegram_chat_id
+    )
+    ch = channel or (
+        "telegram"
+        if telegram_chat_id or demo_recipient
+        else settings.notification_channel
+    )
     if ch == "telegram":
         message = (localized_texts or {}).get(settings.telegram_language) or text
         chat_id = telegram_chat_id

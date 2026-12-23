@@ -22,6 +22,9 @@ import {
   ApiError,
   createPlot,
   checkPlotSuitability,
+  createTelegramLink,
+  disconnectTelegram,
+  getTelegramLinkStatus,
   getSatelliteOverlay,
   listPlots,
   listRecommendations,
@@ -69,6 +72,10 @@ function Workspace({ session }: { session: Session }) {
   const [formRing, setFormRing] = useState<number[][] | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [telegramStatus, setTelegramStatus] = useState<{ connected: boolean; notifications_enabled: boolean } | null>(null);
+  const [telegramLink, setTelegramLink] = useState<string | null>(null);
+  const [telegramBusy, setTelegramBusy] = useState(false);
+  const [telegramMessage, setTelegramMessage] = useState<string | null>(null);
 
   // Parcel edit: which plot, an optional new outline, and plots edited since their last result.
   const [editing, setEditing] = useState<string | null>(null);
@@ -108,6 +115,48 @@ function Workspace({ session }: { session: Session }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  const loadTelegramStatus = useCallback(async () => {
+    try {
+      setTelegramStatus(await getTelegramLinkStatus(session.token));
+    } catch (e) {
+      handleError(e, setError);
+    }
+  }, [session.token, handleError]);
+
+  useEffect(() => {
+    loadTelegramStatus();
+  }, [loadTelegramStatus]);
+
+  async function connectTelegram() {
+    setTelegramBusy(true);
+    setTelegramMessage(null);
+    setError(null);
+    try {
+      const result = await createTelegramLink(session.token);
+      setTelegramLink(result.url);
+      setTelegramMessage(`Le lien expire dans ${Math.ceil(result.expires_in_seconds / 60)} minutes.`);
+    } catch (e) {
+      handleError(e, setError);
+    } finally {
+      setTelegramBusy(false);
+    }
+  }
+
+  async function removeTelegram() {
+    setTelegramBusy(true);
+    setTelegramMessage(null);
+    setError(null);
+    try {
+      setTelegramStatus(await disconnectTelegram(session.token));
+      setTelegramLink(null);
+      setTelegramMessage("Telegram déconnecté. Les notifications Telegram sont désactivées.");
+    } catch (e) {
+      handleError(e, setError);
+    } finally {
+      setTelegramBusy(false);
+    }
+  }
 
   const mapPlots = useMemo(
     () =>
@@ -391,6 +440,41 @@ function Workspace({ session }: { session: Session }) {
                   <span>{error}</span>
                 </div>
               )}
+
+              <section className="panel" aria-labelledby="telegram-title">
+                <h2 className="panel-title" id="telegram-title">Notifications Telegram</h2>
+                <p className="small muted">
+                  {telegramStatus?.connected && telegramStatus.notifications_enabled
+                    ? "Ce compte Telegram est associé à votre compte Qatra et reçoit ses alertes."
+                    : telegramStatus?.connected
+                      ? "Telegram est associé, mais les notifications sont désactivées."
+                    : "Associez votre compte Telegram pour recevoir vos propres alertes de recommandation."}
+                </p>
+                {telegramMessage && <p className="small" role="status">{telegramMessage}</p>}
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  {telegramStatus?.connected && telegramStatus.notifications_enabled ? (
+                    <button className="btn" onClick={removeTelegram} disabled={telegramBusy}>
+                      {telegramBusy ? <LoaderCircle className="spin" size={17} /> : <X size={17} />}
+                      Déconnecter Telegram
+                    </button>
+                  ) : (
+                    <button className="btn btn-drop" onClick={connectTelegram} disabled={telegramBusy}>
+                      {telegramBusy ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />}
+                      Créer le lien de connexion
+                    </button>
+                  )}
+                  {telegramLink && (
+                    <a className="btn" href={telegramLink} target="_blank" rel="noopener noreferrer">
+                      Ouvrir Telegram
+                    </a>
+                  )}
+                  {telegramStatus?.connected && telegramStatus.notifications_enabled && (
+                    <button className="btn" onClick={loadTelegramStatus} disabled={telegramBusy}>
+                      Vérifier la connexion
+                    </button>
+                  )}
+                </div>
+              </section>
 
               <section className="panel">
                 <h2 className="panel-title">

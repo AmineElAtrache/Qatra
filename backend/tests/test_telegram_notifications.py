@@ -54,6 +54,25 @@ def test_demo_chat_is_not_used_for_other_accounts(monkeypatch):
     assert notification.delivery_status(result) == "failed"
 
 
+def test_linked_farmer_uses_personal_chat_even_with_web_default(monkeypatch):
+    send = AsyncMock(return_value={"channel": "telegram", "delivered": True})
+    monkeypatch.setattr(notification, "_telegram_send", send)
+    monkeypatch.setattr(notification.settings, "notification_channel", "web")
+    monkeypatch.setattr(notification.settings, "telegram_bot_token", "test-token")
+
+    result = asyncio.run(
+        notification.notify_farmer(
+            channel=None,
+            telegram_chat_id="private-chat",
+            recipient_email="another-farmer@example.com",
+            text="Recommendation",
+        )
+    )
+
+    send.assert_awaited_once_with("private-chat", "Recommendation")
+    assert result["delivered"] is True
+
+
 def test_missing_bot_token_is_reported_without_web_fallback(monkeypatch):
     monkeypatch.setattr(notification.settings, "notification_channel", "telegram")
     monkeypatch.setattr(notification.settings, "telegram_bot_token", "")

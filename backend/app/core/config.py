@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     telegram_demo_account_email: str = ""
+    telegram_bot_username: str = "Qatra_Eniad_bot"
     telegram_language: Literal["en", "fr", "ar", "darija"] = "darija"
     telegram_webhook_secret: str = ""
     whatsapp_verify_token: str = ""

@@ -299,7 +299,8 @@ All paths below use `/api/v1` except the explicit root/metrics/docs entries. JWT
 | GET | `/jobs/daily/status` | Caller's queue length |
 | GET | `/notifications` | Caller's latest 30 outbound messages |
 | POST | `/notifications/test` | Caller's test message through configured notification channel |
-| POST | `/telegram/webhook` | Optional shared-secret check; prototype question handler |
+| GET/POST/DELETE | `/telegram/link` | Farmer's own Telegram link status, one-time link creation, or disconnect |
+| POST | `/telegram/webhook` | Optional shared-secret check; completes private account linking and handles prototype questions |
 | GET | `/whatsapp/webhook` | Provider verification challenge with verify token |
 | POST | `/whatsapp/webhook` | HMAC-SHA256 signature required; prototype question handler |
 | GET | `/` | API name and links, outside v1 |
@@ -325,7 +326,7 @@ The example [contract JSON](contract.json) is a shared example, not a formal JSO
 
 The web Ask route passes the authorized recommendation payload directly to the answer function. It also writes a snapshot for the prototype offline channel path. Runtime snapshots now default to `backend/artifacts/last_stored_state.json`, keeping dynamic data outside committed source files.
 
-**Messaging limitation:** inbound Telegram and WhatsApp handlers still use a global latest snapshot, without mapping the sender to an authorized farmer/plot. They do not implement a complete Ask Qatra conversation over Telegram. Outbound Telegram notifications are separate: with `NOTIFICATION_CHANNEL=telegram`, opted-in users receive a message after each recommendation run; the shared demo chat is restricted to `TELEGRAM_DEMO_ACCOUNT_EMAIL`. Messages use deterministic templates and `TELEGRAM_LANGUAGE` (Darija by default); the AI model does not proactively generate alerts. Missing bot credentials or a destination produce a failed message status rather than silently switching channels.
+**Messaging limitation:** Telegram private accounts can be explicitly linked to one farmer using a one-time, expiring deep link; the linked account is opted into notifications, and disconnecting removes the link. Telegram must be configured to send webhook updates to the publicly reachable HTTPS `/api/v1/telegram/webhook` endpoint; local `localhost` is not reachable by Telegram. The shared demo chat remains restricted to `TELEGRAM_DEMO_ACCOUNT_EMAIL`. Inbound Telegram and WhatsApp question handlers still use a global latest snapshot and do not implement a complete Ask Qatra conversation scoped to the linked farmer/plot. Outbound recommendation messages use deterministic templates and `TELEGRAM_LANGUAGE` (Darija by default); the AI model does not proactively generate alerts. Missing bot credentials or a destination produce a failed message status rather than silently switching channels.
 
 The local notes contain project-maintained reference excerpts. Their presence should not be described as complete ingestion of authoritative FAO or INRA publications. The unused `services/explanation.py` and mock data are legacy/demo code; the live routes call `services/explain.py`.
 
@@ -396,7 +397,7 @@ The base Compose configuration is for development: hot reload, bind mounts, defa
 | `SATELLITE_OVERLAY_DIR` | Local PNG artifact directory |
 | `KNOWLEDGE_DIR`, `LAST_STORED_STATE_PATH` | Markdown reference directory and runtime snapshot |
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Optional local model settings; bounded chat requests rephrase grounded text and fall back to templates when unavailable |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_DEMO_ACCOUNT_EMAIL`, `TELEGRAM_LANGUAGE`, `TELEGRAM_WEBHOOK_SECRET` | Optional Telegram sending and webhook configuration; the shared demo destination is email-allowlisted |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_CHAT_ID`, `TELEGRAM_DEMO_ACCOUNT_EMAIL`, `TELEGRAM_LANGUAGE`, `TELEGRAM_WEBHOOK_SECRET` | Optional Telegram send, private-account linking, webhook, and shared demo-chat settings |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | Optional webhook verification/signature checks |
 | `NOTIFICATION_CHANNEL`, `SPEECH_BACKEND` | Channel default and speech setting; current browser speech is implemented in the UI |
 | `POSTGRES_IMAGE`, `GRAFANA_ADMIN_PASSWORD` | Optional DB image and monitoring login configuration |

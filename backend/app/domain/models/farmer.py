@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, String, func
+from sqlalchemy import Boolean, DateTime, Index, Integer, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -8,6 +8,15 @@ from app.core.database import Base
 
 class Farmer(Base):
     __tablename__ = "farmers"
+    __table_args__ = (
+        Index(
+            "uq_farmers_telegram_chat_id",
+            "telegram_chat_id",
+            unique=True,
+            sqlite_where=text("telegram_chat_id IS NOT NULL"),
+            postgresql_where=text("telegram_chat_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
