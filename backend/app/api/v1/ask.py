@@ -154,6 +154,12 @@ async def ask(
         result = await session.ask(
             body.question, language=body.language, payload=payload,
             recommendation_id=last.id if last else None,
+            profile={
+                "created_at": last.created_at.isoformat() if last else None,
+                "crop": "citrus" if plot.crop == "citrus" else None,
+                "stage": plot.stage if plot.stage in ("initial", "flowering", "fruit_growth", "maturity", "dormant") else None,
+                "method": plot.irrigation_method if plot.irrigation_method in ("drip", "surface") else None,
+            },
         )
     answer = LocalizedAnswer.model_validate(result.raw_response)
     answer.generation_mode = (
