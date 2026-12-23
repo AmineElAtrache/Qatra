@@ -64,7 +64,7 @@ The backend is a **modular monolith**, deployed as an API process and an optiona
 | Geometry operations | Shapely | Polygon validity, bounds, geometry serialization and satellite processing |
 | Queue | Redis 7 Alpine, redis-py | Global and per-user job queues, locks and queue status |
 | Auth | python-jose, bcrypt | Signed JWTs and password hashes; passlib is installed but direct bcrypt calls are used |
-| HTTP clients | HTTPX; urllib for overlay downloads | Weather, Ollama probe and Telegram requests; GEE thumbnail downloads |
+| HTTP clients | HTTPX; urllib for overlay downloads | Weather, bounded Ollama chat and health requests, Telegram and GEE thumbnail downloads |
 | Weather | Open-Meteo | Temperature, rain, wind, humidity, solar radiation and optional provider ET0 |
 | Satellite | Earth Engine Python SDK | Sentinel-2 optical data and Sentinel-1 fallback; requires external project authorization |
 | Agronomy | Python calculations | FAO-56-inspired ET0, Kc, water balance, risk and seasonal arithmetic |
@@ -321,7 +321,7 @@ The example [contract JSON](contract.json) is a shared example, not a formal JSO
 
 ## 10. Explanation and messaging
 
-The active `explain.py` uses deterministic templates. It probes Ollama but does not request generated prose. `ask_qatra()` detects or accepts language, categorizes the question, builds an answer from known stored values, and selects up to two matching paragraphs from local FAO/INRA notes. This is keyword-based retrieval over Markdown, not embeddings, a vector database, or live source retrieval.
+`ask_qatra()` detects or accepts language, categorizes the question, builds a deterministic answer from authorized stored values, and may append a topic-based qualitative note when its local FAO/INRA Markdown page exists. The configured model may rephrase grounded text, but the Markdown corpus is not yet chunked or ranked with BM25 and answers do not yet return retrieved-source metadata. Ask falls back to templates when a model request times out or returns an unusable draft.
 
 The web Ask route passes the authorized recommendation payload directly to the answer function. It also writes a snapshot for the prototype offline channel path. Runtime snapshots now default to `backend/artifacts/last_stored_state.json`, keeping dynamic data outside committed source files.
 
@@ -395,13 +395,20 @@ The base Compose configuration is for development: hot reload, bind mounts, defa
 | `GEE_EARTHENGINE_CREDENTIALS_DIR` | Used by the optional Compose override to mount existing EE credentials |
 | `SATELLITE_OVERLAY_DIR` | Local PNG artifact directory |
 | `KNOWLEDGE_DIR`, `LAST_STORED_STATE_PATH` | Markdown reference directory and runtime snapshot |
-| `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Optional model-runtime settings; active path only probes health |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Optional local model settings; bounded chat requests rephrase grounded text and fall back to templates when unavailable |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_DEMO_ACCOUNT_EMAIL`, `TELEGRAM_LANGUAGE`, `TELEGRAM_WEBHOOK_SECRET` | Optional Telegram sending and webhook configuration; the shared demo destination is email-allowlisted |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | Optional webhook verification/signature checks |
 | `NOTIFICATION_CHANNEL`, `SPEECH_BACKEND` | Channel default and speech setting; current browser speech is implemented in the UI |
 | `POSTGRES_IMAGE`, `GRAFANA_ADMIN_PASSWORD` | Optional DB image and monitoring login configuration |
 
 `SATELLITE_DEMO_FALLBACK` remains a legacy setting but does not inject sample imagery into the live orchestrator. Copernicus client settings remain declared without a direct live CDSE adapter. Ollama, Telegram, WhatsApp and GEE are not separately provisioned by base Compose.
+
+Ask model calls are limited to two in flight per API event loop and have a
+30-second overall deadline, including time waiting for a slot. The local
+Ollama transport also has a bounded HTTP timeout. When a provider is
+unavailable, slow, or returns an unusable draft, Ask Qatra uses its
+deterministic template fallback. Retrieval-backed source references are not
+implemented yet.
 
 ### Run locally
 

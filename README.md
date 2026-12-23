@@ -70,12 +70,13 @@ optional services and shutdown behavior are in
 ### Remaining — Backend (your seat)
 
 - [x] Fix local CORS for localhost/127.0.0.1 on ports 3000/3001; six regression cases cover accepted local origins and rejected unrelated sites (`backend/tests/test_cors.py`).
-- [ ] Run parcel edit, geometry, ownership, advisor and stale-analysis regression checks.
+- [x] Run parcel edit, geometry, ownership, advisor and stale-analysis regression checks (`backend/tests/test_backend_access.py`).
 - [ ] Verify clean-database migrations, repeatable startup and credential mounts.
-- [ ] Agree the Ask API response with Explanation and Interface; retain existing fields.
-- [ ] Add bounded model requests, timeouts, concurrency and reliable template fallback.
-- [ ] Verify model connectivity from Docker and prevent cross-user context leakage.
-- [ ] Integrate reviewed PRs, collect final checks and record the release commit.
+- [x] Add backward-compatible Ask generation-mode metadata matching the existing web types; keep retrieved sources optional until RAG is integrated.
+- [x] Bound model calls to two concurrent requests per API event loop and a 30-second overall deadline; preserve template fallback.
+- [x] Cover per-plot and cross-user Ask isolation in backend regression tests.
+- [ ] Verify Ollama connectivity from Docker and clean-database migrations on the demo environment.
+- [ ] Integrate remaining reviewed seat work, collect final checks and record the release commit.
 
 ### Remaining — Satellite
 

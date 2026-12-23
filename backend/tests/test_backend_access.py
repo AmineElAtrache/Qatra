@@ -226,8 +226,11 @@ def test_ask_reports_model_source_and_renders_plot_values_locally(setup, monkeyp
     route = "/api/v1/plots/MA-001/ask"
     for message in ("can u help me ?", "Pourquoi cette dose aujourd'hui ?"):
         response = client.post(route, headers=headers(users[0]), json={"question": message})
+        body = response.json()
         result = response.json()["answer"]
         assert result["source"] == "gemini"
+        assert body["generation_mode"] == result["generation_mode"] == "llm"
+        assert body["sources"] is None and result["sources"] is None
         assert result[result["language"]] == result["answer"]
     assert "dose brute" in result["fr"] and "2.75 mm" in result["fr"]
     assert "2.75" not in str(model.await_args_list)
@@ -251,6 +254,8 @@ def test_ask_uses_authorized_plot_payload_even_if_snapshot_changes(setup, monkey
     monkeypatch.setattr(explain, "ask_qatra", handler)
     response = client.post("/api/v1/plots/MA-001/ask", json={"question": "Water?"}, headers=headers(users[0]))
     assert response.status_code == 200
+    assert response.json()["generation_mode"] == "template"
+    assert response.json()["sources"] is None
     assert handler.call_args.kwargs["last_payload"] == payload
     assert client.post("/api/v1/plots/PRIVATE/ask", json={"question": "Water?"}, headers=headers(users[0])).status_code == 404
 

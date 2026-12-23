@@ -408,3 +408,73 @@ def test_ask_qatra_uses_local_ollama_provider(monkeypatch):
     assert result["source"] == "local"
     assert requests[0][0].endswith("/api/chat")
     assert requests[0][1]["stream"] is False
+
+
+def test_model_requests_are_concurrency_bounded(monkeypatch):
+    from app.core.config import settings
+    from app.services.ask import providers
+
+    monkeypatch.setattr(settings, "llm_config", "local")
+    active = 0
+    maximum_active = 0
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, headers, json):
+            nonlocal active, maximum_active
+            active += 1
+            maximum_active = max(maximum_active, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return httpx.Response(
+                200,
+                json={"message": {"content": MODEL_DRAFT}},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(providers.httpx, "AsyncClient", lambda **kwargs: FakeClient())
+
+    async def request_batch():
+        return await asyncio.gather(*[
+            providers._llm_rephrase("Question?", "en", "[DOSE]") for _ in range(5)
+        ])
+
+    answers = asyncio.run(request_batch())
+
+    assert maximum_active == providers._MODEL_MAX_CONCURRENCY
+    assert answers == [MODEL_DRAFT] * 5
+
+
+def test_model_timeout_returns_grounded_template_fallback(monkeypatch):
+    from app.core.config import settings
+    from app.services.ask import providers
+
+    monkeypatch.setattr(settings, "llm_config", "local")
+    monkeypatch.setattr(providers, "_MODEL_REQUEST_TIMEOUT_SECONDS", 0.01)
+
+    class SlowClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, headers, json):
+            await asyncio.sleep(0.05)
+            return httpx.Response(
+                200,
+                json={"message": {"content": MODEL_DRAFT}},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(providers.httpx, "AsyncClient", lambda **kwargs: SlowClient())
+
+    result = asyncio.run(ask_qatra("How much water today?", _payload()))
+
+    assert result["source"] == "fallback"
+    assert result["answer"] == result["en"]

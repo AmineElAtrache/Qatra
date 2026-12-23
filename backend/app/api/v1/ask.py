@@ -33,6 +33,13 @@ class AskIn(BaseModel):
         return value.strip()
 
 
+class AskSource(BaseModel):
+    id: str
+    title: str | None = None
+    url: str | None = None
+    section: str | None = None
+
+
 class LocalizedAnswer(BaseModel):
     en: str
     fr: str
@@ -46,12 +53,16 @@ class LocalizedAnswer(BaseModel):
     model: str | None = None
     model_lookup: bool | None = None
     evidence: Literal["stored", "unavailable"] | None = None
+    sources: list[AskSource] | None = None
+    generation_mode: Literal["llm", "template"] | None = None
 
 
 class AskOut(BaseModel):
     answer: LocalizedAnswer
     from_recommendation_id: int | None = None
     metric_id: int | None = None
+    sources: list[AskSource] | None = None
+    generation_mode: Literal["llm", "template"] | None = None
 
 
 class Exchange(BaseModel):
@@ -145,6 +156,9 @@ async def ask(
             recommendation_id=last.id if last else None,
         )
     answer = LocalizedAnswer.model_validate(result.raw_response)
+    answer.generation_mode = (
+        "llm" if answer.source in {"gemini", "grok", "local"} else "template"
+    )
     latency_ms = round((perf_counter() - started) * 1000, 2)
     turn = None
     if body.use_context:
@@ -169,6 +183,8 @@ async def ask(
         answer=answer,
         metric_id=metric_id,
         from_recommendation_id=result.from_recommendation_id,
+        sources=answer.sources,
+        generation_mode=answer.generation_mode,
     )
 
 

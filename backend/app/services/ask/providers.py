@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -13,12 +14,26 @@ from app.services.ask import telemetry
 logger = logging.getLogger(__name__)
 _GROK_API_URL = "https://api.x.ai/v1/chat/completions"
 _GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+_MODEL_MAX_CONCURRENCY = 2
+_MODEL_REQUEST_TIMEOUT_SECONDS = 30
+_MODEL_REQUEST_SEMAPHORES: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = WeakKeyDictionary()
+
+
+def _model_request_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    semaphore = _MODEL_REQUEST_SEMAPHORES.get(loop)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(_MODEL_MAX_CONCURRENCY)
+        _MODEL_REQUEST_SEMAPHORES[loop] = semaphore
+    return semaphore
 
 
 async def _request_draft(
     client: httpx.AsyncClient, provider: str, url: str, headers: dict, body: dict,
 ) -> dict:
-    """Retry transient cloud failures once within the CLI's 30-second timeout."""
+    """Retry transient cloud failures once within the bounded request deadline."""
     async def post(retry=False) -> dict:
         telemetry.attempt(retry)
         response = await client.post(url, headers=headers, json=body)
@@ -175,36 +190,39 @@ async def _llm_rephrase(
                 ],
             }
 
-        timeout = 60.0 if provider == "local" else 12.0
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            result = await _request_draft(client, provider, url, headers, request_body)
-            telemetry.usage(provider, result)
-            if provider == "gemini":
-                candidate = result["candidates"][0]
-                finish_reason = candidate.get("finishReason", "STOP")
-                if finish_reason != "STOP":
-                    telemetry.reject("incomplete")
-                    logger.warning("Gemini response finished with reason %s", finish_reason)
-                    return None
-                parts = candidate["content"]["parts"]
-                answer = " ".join(
-                    part["text"] for part in parts if isinstance(part, dict) and "text" in part and not part.get("thought")
-                )
-            elif provider == "grok":
-                answer = result["choices"][0]["message"]["content"]
-            else:
-                answer = result["message"]["content"]
-            if not isinstance(answer, str) or not answer.strip():
-                raise ValueError(f"{provider} returned an empty answer")
-            answer = answer.strip()
-            if context is not None and conversation:
-                # Validate each localized string after JSON decoding.
-                return answer
-            if not measurement_free(answer, language):
-                telemetry.reject("measurement")
-                logger.warning("%s answer included a numeric value outside grounded evidence", provider)
-                return None
-            return answer
+        timeout = 12.0 if provider != "local" else _MODEL_REQUEST_TIMEOUT_SECONDS
+        async with asyncio.timeout(_MODEL_REQUEST_TIMEOUT_SECONDS):
+            async with _model_request_semaphore():
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    result = await _request_draft(client, provider, url, headers, request_body)
+                    telemetry.usage(provider, result)
+                    if provider == "gemini":
+                        candidate = result["candidates"][0]
+                        finish_reason = candidate.get("finishReason", "STOP")
+                        if finish_reason != "STOP":
+                            telemetry.reject("incomplete")
+                            logger.warning("Gemini response finished with reason %s", finish_reason)
+                            return None
+                        parts = candidate["content"]["parts"]
+                        answer = " ".join(
+                            part["text"] for part in parts
+                            if isinstance(part, dict) and "text" in part and not part.get("thought")
+                        )
+                    elif provider == "grok":
+                        answer = result["choices"][0]["message"]["content"]
+                    else:
+                        answer = result["message"]["content"]
+                    if not isinstance(answer, str) or not answer.strip():
+                        raise ValueError(f"{provider} returned an empty answer")
+                    answer = answer.strip()
+                    if context is not None and conversation:
+                        # Validate each localized string after JSON decoding.
+                        return answer
+                    if not measurement_free(answer, language):
+                        telemetry.reject("measurement")
+                        logger.warning("%s answer included a numeric value outside grounded evidence", provider)
+                        return None
+                    return answer
     except httpx.HTTPStatusError as exc:
         telemetry.reject(f"http_{exc.response.status_code}")
         logger.warning("%s request returned HTTP %s", provider, exc.response.status_code)
