@@ -610,3 +610,50 @@ def test_analysis_flags_forward_plot_and_publish_layers_without_local_paths(setu
         saved = db.query(Plot).filter_by(public_id="MA-001").one().satellite_analysis
         assert saved["analysis_id"] == body["analysis_id"]
         assert saved["overlays"] == body["overlays"]
+
+
+def test_ask_qwen_authorized_evidence_only(setup, monkeypatch):
+    import json
+
+    client, users, factory = setup
+    monkeypatch.setattr(settings, "llm_config", "local")
+    monkeypatch.setattr(settings, "ollama_model", "qwen3:8b")
+    with factory() as db:
+        for public_id, amount in (("MA-001", 2.75), ("PRIVATE", 91.23)):
+            plot = db.query(Plot).filter_by(public_id=public_id).one()
+            plot.satellite_analysis = {"status": "partial", "valid_pixel_pct": 95,
+                                       "temporal_comparison": {"ndvi_change": 0.14,
+                                           "earlier_observed_at": "2026-11-01",
+                                           "later_observed_at": "2026-11-10"}}
+            row = Recommendation(plot_id=plot.id, engine_version="test", status="show_dose",
+                                 payload={"status": "show_dose", "display_dose": amount, "internal": "hidden"})
+            db.add(row)
+            db.flush()
+            if public_id == "MA-001":
+                authorized_id = row.id
+        db.commit()
+
+    async def provider(client, name, url, headers, body):
+        message = body["messages"][1]["content"]
+        assert "hidden" not in message and "91.23" not in message
+        data = json.loads(message)
+        assert data["profile"]["recommendation_id"] == authorized_id
+        assert data["profile"]["crop"] == "citrus" and data["profile"]["created_at"]
+        assert "2.75 mm" in data["result"] and "2026-11-10" in data["satellite"]
+        assert data["valid_pixel_pct"] == 95
+        note = data["notes"][0]
+        draft = {"answer": note["answers"][1], "source_ids": [note["id"]]}
+        return {"message": {"content": json.dumps(draft)}}
+
+    mock = AsyncMock(side_effect=provider)
+    monkeypatch.setattr("app.services.ask.qwen._request_draft", mock)
+    route = "/api/v1/plots/MA-001/ask"
+    query = {"language": "fr", "question": "Irrigation et pluie utile ?"}
+    assert client.post(route, headers=headers(users[1]), json=query).status_code == 404
+    body = client.post(route, headers=headers(users[0]), json=query).json()
+    assert body["generation_mode"] == "llm" and body["from_recommendation_id"] == authorized_id
+    assert body["sources"][0]["id"] == "fao/02_water_balance.md#effective-rain"
+    assert "2.75 mm" in body["answer"]["answer"]
+    assert "91.23" not in str(body)
+    assert client.get(route + "/history", headers=headers(users[0])).json()[0]["answer"]["sources"] == body["sources"]
+    mock.assert_awaited_once()
