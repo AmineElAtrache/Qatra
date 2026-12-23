@@ -12,6 +12,9 @@ Checkboxes represent remaining work, not completed features.
 - Public accueil, login/registration, farmer and advisor workspaces.
 - Parcel creation and owner-scoped editing APIs; deterministic irrigation
   calculations, stored history, validation warnings and season summaries.
+- The routine dose is a simplified daily ETc-minus-rain estimate; it does not
+  use measured soil state or recorded applied irrigation. Daily m³ is derived
+  from the displayed dose and plot area, not metered water use.
 - Satellite observations, analysis workspace and authenticated map layers.
   Live availability depends on credentials, project permissions and image quality.
 - Ask Qatra currently uses deterministic grounded multilingual answers. Ollama

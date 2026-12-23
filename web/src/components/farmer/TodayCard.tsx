@@ -25,8 +25,14 @@ import {
   fmtMm,
   methodLabel,
   reasonLabel,
+  waterVolumeM3,
 } from "@/lib/labels";
 import type { Recommendation } from "@/lib/types";
+
+const ET0_SOURCE_LABEL: Record<string, string> = {
+  penman_monteith: "calcul FAO-56 Penman–Monteith",
+  open_meteo_et0: "estimation Open-Meteo",
+};
 
 /** Result card. Every number shown here comes from the recommendation JSON. */
 export default function TodayCard({
@@ -40,6 +46,7 @@ export default function TodayCard({
   computedAt?: string | null;
 }) {
   const dose = rec.status === "show_dose" ? (rec.display_dose ?? rec.gross_irrigation_mm ?? null) : null;
+  const volumeM3 = dose === null ? null : waterVolumeM3(dose, rec.area_ha);
   const reasons = rec.reasons ?? [];
   const blocking = reasons.filter((r) => BLOCKING.has(r));
   const info = reasons.filter((r) => !BLOCKING.has(r) && r !== "ok");
@@ -47,6 +54,9 @@ export default function TodayCard({
   const hiddenBecause = blocking.length ? blocking : ["reason_not_given"];
   const computedAge = daysSince(computedAt);
   const satAge = daysSince(rec.ndvi_observed_at);
+  const et0Source = rec.et0_source
+    ? ET0_SOURCE_LABEL[rec.et0_source] ?? rec.et0_source
+    : null;
   const risk = rec.fungal_risk ?? rec.disease_risk ?? null;
   const why = (rec.fungal_factors ?? []).map((f) => FUNGAL_FACTOR_LABEL[f] ?? f);
   const riskText = risk
@@ -79,6 +89,11 @@ export default function TodayCard({
             <small>mm</small>
           </p>
           <p className="dose-caption">en {methodLabel(rec.irrigation_method).toLowerCase()}, efficience comprise</p>
+          {volumeM3 !== null && rec.area_ha != null && (
+            <p className="small muted num" style={{ margin: "8px 0 0" }}>
+              Volume indicatif pour {fmtMm(rec.area_ha)} ha : {volumeM3.toLocaleString("fr-FR")} m³
+            </p>
+          )}
           <Ledger rec={rec} />
         </div>
       ) : (
@@ -98,7 +113,7 @@ export default function TodayCard({
           </ul>
           {rec.etc_mm != null && (
             <p className="small muted" style={{ margin: "12px 0 0" }}>
-              Consommation estimée de la culture : <strong className="num">{fmtMm(rec.etc_mm)} mm/j</strong> (ETc).
+              Besoin estimé de la culture : <strong className="num">{fmtMm(rec.etc_mm)} mm/j</strong> (ETc).
               Ce n&apos;est pas une dose à apporter.
             </p>
           )}
@@ -132,7 +147,11 @@ export default function TodayCard({
         <Fact
           icon={<Sun size={20} />}
           k="Évapotranspiration ET0"
-          v={rec.et0_mm_day != null ? `${fmtMm(rec.et0_mm_day)} mm/j` : "Non calculée"}
+          v={
+            rec.et0_mm_day != null
+              ? `${fmtMm(rec.et0_mm_day)} mm/j${et0Source ? ` · ${et0Source}` : ""}`
+              : "Non calculée"
+          }
         />
         <Fact
           icon={rec.spray_blocked ? <Wind size={20} /> : <SprayCan size={20} />}
@@ -170,7 +189,8 @@ export default function TodayCard({
 
       <p className="small muted" style={{ margin: "14px 0 0", display: "flex", alignItems: "center", gap: 6 }}>
         <CalendarClock size={14} />
-        Moteur {rec.engine_version ?? "—"}. Aide à la décision : vérifiez le sol avant de changer un tour d&apos;eau.
+        Moteur {rec.engine_version ?? "—"}. Calcul journalier simplifié, sans mesure du sol ni irrigation appliquée
+        enregistrée : vérifiez le sol avant d&apos;agir.
       </p>
     </section>
   );

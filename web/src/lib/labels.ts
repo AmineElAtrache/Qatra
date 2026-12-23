@@ -92,6 +92,22 @@ export function fmtMm(v?: number | null, digits = 2): string {
   return v.toLocaleString("fr-FR", { maximumFractionDigits: digits, minimumFractionDigits: 0 });
 }
 
+export function waterVolumeM3(doseMm?: number | null, areaHa?: number | null): number | null {
+  if (
+    doseMm == null ||
+    areaHa == null ||
+    !Number.isFinite(doseMm) ||
+    !Number.isFinite(areaHa) ||
+    doseMm < 0 ||
+    areaHa <= 0
+  ) {
+    return null;
+  }
+  const volume = doseMm * areaHa * 10;
+  const rounded = Math.round(volume * 100) / 100;
+  return Number.isFinite(rounded) ? rounded : null;
+}
+
 export function fmtDateTime(iso?: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);

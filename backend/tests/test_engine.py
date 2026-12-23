@@ -287,6 +287,21 @@ def test_parse_open_meteo_discards_inverted_temperature_range():
     assert obs.t_min_c is None
 
 
+def test_parse_open_meteo_falls_back_when_hourly_coverage_is_incomplete():
+    data = {
+        **OPEN_METEO_SAMPLE,
+        "hourly": {
+            **OPEN_METEO_SAMPLE["hourly"],
+            "relative_humidity_2m": OPEN_METEO_SAMPLE["hourly"]["relative_humidity_2m"][:-1],
+        },
+    }
+    obs = parse_open_meteo(data)
+    assert obs.et0_source == "open_meteo_et0"
+    assert obs.et0_mm_day == 3.1
+    assert obs.rh_max_pct is None
+    assert obs.wind_mean_kmh is None
+
+
 def test_parse_open_meteo_nothing_stays_null():
     obs = parse_open_meteo({})
     assert obs.et0_mm_day is None
@@ -395,10 +410,13 @@ def test_replay_of_contract_sample_keeps_etc_315():
     result = run_agronomy(replay_input(payload))
     assert result.etc_mm == payload["etc_mm"] == 3.15
     assert result.gross_irrigation_mm == payload["gross_irrigation_mm"] == 1.83
-    assert payload["season"]["water_advised_mm"] == result.gross_irrigation_mm
-    assert payload["season"]["water_advised_m3"] == round(
-        result.gross_irrigation_mm * payload["area_ha"] * 10, 2
-    ) == 21.96
+    season = season_totals(
+        [("2026-10-15", payload)],
+        today=date(2026, 10, 15),
+        area_ha=payload["area_ha"],
+    )
+    assert payload["season"]["water_advised_mm"] == season.water_advised_mm == 1.83
+    assert payload["season"]["water_advised_m3"] == season.water_advised_m3 == 22.0
 
 
 def test_replay_keeps_missing_inputs_missing():

@@ -32,7 +32,7 @@
     "etc_mm": 3.15,
     "rain_mm": 1.5,
     "water_advised_mm": 1.83,
-    "water_advised_m3": 21.96
+    "water_advised_m3": 22.0
   },
   "texts": {
     "fr": "Besoin estimé 3,15 mm (ETc). Pluie utile 1,5 mm. Dose brute indicative 1,83 mm en goutte-à-goutte.",

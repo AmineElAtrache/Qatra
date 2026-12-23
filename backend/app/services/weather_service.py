@@ -100,14 +100,31 @@ def parse_open_meteo(data: dict[str, Any], *, fetched_at: str | None = None) -> 
     et0_om = _first_float(daily.get("et0_fao_evapotranspiration"), minimum=0.0)
     day = _first(daily.get("time"))
 
-    rh = _clean(hourly.get("relative_humidity_2m"), minimum=0.0, maximum=100.0)
-    wind_h = _clean(hourly.get("wind_speed_10m"), minimum=0.0)
+    hours = hourly.get("time")
+    rh_values = hourly.get("relative_humidity_2m")
+    wind_values = hourly.get("wind_speed_10m")
+    hour_count = len(hours) if isinstance(hours, list) and hours else None
+    if (
+        hour_count is None
+        or not isinstance(rh_values, list)
+        or len(rh_values) != hour_count
+        or not isinstance(wind_values, list)
+        or len(wind_values) != hour_count
+    ):
+        rh = []
+        wind_h = []
+    else:
+        rh = _clean(rh_values, minimum=0.0, maximum=100.0)
+        wind_h = _clean(wind_values, minimum=0.0)
+        if len(rh) != hour_count or len(wind_h) != hour_count:
+            rh = []
+            wind_h = []
     rh_max = max(rh) if rh else None
     rh_min = min(rh) if rh else None
     wind_mean = round(sum(wind_h) / len(wind_h), 2) if wind_h else None
 
     lat = _float(data.get("latitude"), minimum=-90.0, maximum=90.0)
-    elevation = _float(data.get("elevation"))
+    elevation = _float(data.get("elevation"), minimum=-500.0, maximum=9000.0)
     day_of_year = None
     if isinstance(day, str):
         try:
