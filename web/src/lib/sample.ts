@@ -35,7 +35,7 @@ export const CONTRACT_SAMPLE: Recommendation = {
   kc: 0.75,
   etc_mm: 3.15,
   effective_rain_mm: 1.5,
-  gross_irrigation_mm: 4.7,
+  gross_irrigation_mm: 1.83,
   ndvi: 0.68,
   ndwi: 0.21,
   ndvi_observed_at: "2026-10-11",
@@ -49,9 +49,9 @@ export const CONTRACT_SAMPLE: Recommendation = {
   reasons: ["fruit_growth", "rain_reduces_need"],
   engine_version: "0.1.0",
   texts: {
-    fr: "Besoin estimé 3,15 mm (ETc). Pluie utile 1,5 mm. Dose brute indicative 4,7 mm en goutte-à-goutte.",
-    darija: "L7aja dyal lma: 3.15 mm. Shta nafi3a: 1.5 mm. Doza ta9ribiya: 4.7 mm b drip.",
-    ar: "الاحتياج التقديري 3.15 مم. مطر نافع 1.5 مم. جرعة خام إرشادية 4.7 مم بالتنقيط.",
+    fr: "Besoin estimé 3,15 mm (ETc). Pluie utile 1,5 mm. Dose brute indicative 1,83 mm en goutte-à-goutte.",
+    darija: "L7aja dyal lma: 3.15 mm. Shta nafi3a: 1.5 mm. Doza ta9ribiya: 1.83 mm b drip.",
+    ar: "الاحتياج التقديري 3.15 مم. مطر نافع 1.5 مم. جرعة خام إرشادية 1.83 مم بالتنقيط.",
   },
 };
 
