@@ -23,6 +23,50 @@ Checkboxes represent remaining work, not completed features.
   wired; activation requires local Bot API credentials. Full multi-user
   messaging and server-generated voice notes are not final-release commitments.
 
+### Run the latest `mvp` after pulling
+
+In an existing checkout:
+
+```powershell
+git switch mvp
+git pull --ff-only origin mvp
+```
+
+From the repository root, copy the safe template only if the machine does not
+already have a local `.env`:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+docker compose up --build -d
+docker compose exec api python -m app.workers.seed_ma001
+docker compose ps
+```
+
+Open [the web app](http://localhost:3000); the labelled sample is at
+[/demo](http://localhost:3000/demo). The local seed accounts are
+`farmer@example.com` and `advisor@example.com`, both with password `demo-demo`;
+these are development-only credentials. Live satellite access and cloud-model
+answers need that machine's own credentials. Without them, the app still runs
+with missing-data explanations and deterministic Ask Qatra templates. Never
+commit or send `.env`.
+
+Run automated checks separately:
+
+```powershell
+Set-Location backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -e .\app\agent-ai-ask
+.\.venv\Scripts\python.exe -m pytest -q
+Set-Location ..\web
+npm ci
+npm test
+npm run build
+```
+
+Use Python 3.12 and Node 22.18 or newer for these checks. Full setup notes,
+optional services and shutdown behavior are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#run-locally).
+
 ### Remaining — Backend (your seat)
 
 - [x] Fix local CORS for localhost/127.0.0.1 on ports 3000/3001; six regression cases cover accepted local origins and rejected unrelated sites (`backend/tests/test_cors.py`).

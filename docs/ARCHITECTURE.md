@@ -405,8 +405,16 @@ The base Compose configuration is for development: hot reload, bind mounts, defa
 
 ### Run locally
 
+On PowerShell, create `.env` only when one does not already exist:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+On macOS/Linux, use `test -f .env || cp .env.example .env`.
+Then run from the repository root:
+
 ```sh
-# Create .env from .env.example only when .env does not already exist.
 docker compose up --build -d
 docker compose exec api python -m app.workers.seed_ma001
 docker compose --profile worker up --build -d worker
@@ -414,6 +422,10 @@ docker compose ps
 ```
 
 Open [web login](http://localhost:3000/login) or [API docs](http://localhost:8000/docs). Demo accounts are `farmer@example.com` and `advisor@example.com`, both using `demo-demo`. The seed links MA-001 to the demo advisor. It is repeatable and refuses to take that plot from another owner.
+
+The demo credentials are for a local development database only. Do not use
+them for a public deployment. The API applies database migrations on startup;
+the seed is a separate, repeatable command and does not create a plot.
 
 For optional live imagery, inspect [the GEE override example](../docker-compose.gee.example.yml) and [satellite notes](satellite-earth-engine.md). Do not copy credential contents into the repository. For monitoring, configure credentials and use `docker compose --profile monitoring up -d prometheus grafana`.
 
