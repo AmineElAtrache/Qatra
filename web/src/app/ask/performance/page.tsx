@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ArrowLeft, RefreshCw, Timer, Coins, ShieldCheck, ThumbsUp } from "lucide-react";
+import { ArrowLeft, RefreshCw, Timer, MessageSquare, ShieldCheck, ThumbsUp } from "lucide-react";
 import RequireRole from "@/components/ui/RequireRole";
 import { ApiError, askPerformance, listPlots, type AskSample } from "@/lib/api";
 import { useSession } from "@/lib/session";
@@ -72,11 +72,13 @@ function Dashboard({ token }: { token: string }) {
   const chat = plot ? `/ask?plot=${encodeURIComponent(plot)}` : "/ask";
   return <main className={`page ${styles.wrap}`}>
     <Link href={chat} className={styles.back}><ArrowLeft size={16}/> Ask Qatra</Link>
-    <div className="today-head">
+    <header className={styles.masthead}>
       <h1>Performances de l’agent</h1>
+      <p>Suivez votre utilisation d’Ask Qatra et vos avis par parcelle.</p>
       <div className={styles.tools}>
         <select className="select" aria-label="Parcelle" value={plot} disabled={!plots?.length}
           onChange={e => { resetView(); setPlot(e.target.value); }}>
+          {!plots?.length && <option value="">Aucune parcelle</option>}
           {plots?.map(id => <option key={id}>{id}</option>)}
         </select>
         <select className="select" aria-label="Période" value={days}
@@ -86,12 +88,12 @@ function Dashboard({ token }: { token: string }) {
         <button className="btn" onClick={() => plots ? setRefresh(n => n + 1) : window.location.reload()}
           aria-label="Actualiser"><RefreshCw size={16}/></button>
       </div>
-    </div>
+    </header>
     {error && <div className="notice error" role="alert">{error}</div>}
     {updated && <p className="small muted">Mise à jour à {updated} · Toutes les 30 s · {data?.truncated ?
       "500 dernières réponses uniquement" : `${data?.samples.length} réponse(s) mesurée(s)`}</p>}
     {data?.samples.length ? <Report rows={data.samples}/> : !error && <section className="panel">
-      {plots?.length === 0 ? "Aucune parcelle disponible." : data ?
+      {plots?.length === 0 ? <>Ajoutez une parcelle pour suivre vos échanges. <Link className="btn btn-primary" href="/farmer">Mes parcelles</Link></> : data ?
         <>Aucune réponse mesurée sur cette période. <Link href={chat}>Poser une question</Link></> :
         "Chargement des performances…"}
     </section>}
@@ -111,8 +113,8 @@ function Report({ rows }: { rows: AskSample[] }) {
   return <>
     <div className={styles.cards}>
       <article><Timer/><h2>Latence médiane</h2><strong>{ms(s.median)}</strong><small>95ᵉ percentile · {ms(s.p95)}</small></article>
-      <article><Coins/><h2>Tokens déclarés</h2><strong>{s.reported ? s.tokens.toLocaleString("fr-FR") : "—"}</strong>
-        <small>{s.reported} / {s.attempts} tentatives avec décompte</small></article>
+      <article><MessageSquare/><h2>Réponses mesurées</h2><strong>{rows.length}</strong>
+        <small>{s.rated} avec un avis</small></article>
       <article><ShieldCheck/><h2>Réponses de secours</h2><strong>{percent(s.fallback, rows.length)}</strong>
         <small>{s.fallback} sur {rows.length} réponses</small></article>
       <article><ThumbsUp/><h2>Avis utiles</h2><strong>{percent(s.positive, s.rated)}</strong>
@@ -129,8 +131,16 @@ function Report({ rows }: { rows: AskSample[] }) {
         <div className={styles.legend}><span>Modèle</span><span>Locale</span><span>Secours</span></div>
         <small>Du début du traitement API à la réponse validée, hors écriture finale et réseau du navigateur.</small>
       </section>
-      <section><h2>Causes de secours</h2>
-        <small>{s.attempts} tentatives auprès du modèle · {s.retries} nouvelles tentatives</small>
+      <section>
+        <h2>Retours sur les réponses</h2>
+        <div className={styles.feedback}>
+          <div className={styles.ring} aria-hidden="true" style={{
+            background: `conic-gradient(var(--leaf) 0 ${100 * s.positive / rows.length}%, var(--drop) 0 ${100 * s.rated / rows.length}%, #e0e5e4 0)`
+          }}><strong>{rows.length}</strong></div>
+          <div>Utiles · {s.positive}<br/>Pas utiles · {s.rated - s.positive}<br/>Sans avis · {rows.length - s.rated}</div>
+        </div>
+        <hr/><h2>Causes de secours</h2>
+        <small>{s.reported ? s.tokens.toLocaleString("fr-FR") : "—"} tokens déclarés sur {s.reported} tentative(s) avec décompte.<br/>{s.attempts} tentatives auprès du modèle · {s.retries} nouvelles tentatives</small>
         {s.causes.length === 0 && <p>Aucun recours à une réponse de secours.</p>}
         {s.causes.map(([label,count]) => <div key={label} className={styles.cause}>
           <div>{label}<b>{count}</b></div><meter min={0} max={s.fallback} value={count} aria-label={label}/>

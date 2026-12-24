@@ -1,45 +1,47 @@
 .shell {
-  max-width: 1120px;
   display: grid;
-  grid-template-columns: 270px minmax(0, 1fr);
-  gap: 20px;
-  padding-top: 32px;
+  grid-template-columns: 210px minmax(0,1fr) 270px;
+  align-items: start;
+  gap: 16px;
 }
-.controls, .conversation {
-  border: 1px solid #d8e8e4;
-  border-radius: 22px;
-  box-shadow: 0 14px 42px #113a4810;
-  padding: 24px;
-  min-width: 0;
-}
-.controls {
-  align-self: start;
-  display: grid;
-  gap: 18px;
-  background: linear-gradient(160deg,#d9f5ed,#f9fffd 65%);
-}
-.controls h1, .controls a {
-  display: flex;
-  gap: 9px;
-  align-items: center;
-  margin: 0;
-}
-.controls h1 { font-size: 1.55rem; letter-spacing: -.045em; }
-.controls svg, .privacy summary { color: #096d71; }
+.shell:not(:has(.context)) { grid-template-columns: 210px minmax(0,1fr); }
+.controls { display: flex; gap: 12px; max-width: 100%; }
 .controls label { font-size: .82rem; font-weight: 600; min-width: 0; }
-.controls select { display: block; margin-top: 6px; font-size: .94rem; font-weight: 400; }
-.controls a { font-size: .9rem; font-weight: 600; justify-content: center; }
-.controls a:hover, .welcome a:hover { text-decoration: underline; }
-.art canvas { width: 100%; display: block; height: 172px; }
+.controls select { display: block; margin-top: 6px; font-size: .94rem; font-weight: 400; max-width: 190px; }
+.actions, .conversation, .context {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 8px 28px #113a4808;
+  padding: 18px;
+  min-width: 0;
+  background: white;
+}
+.actions { display: grid; gap: 12px; padding: 12px; }
+.actions button { padding: 10px; font-size: .85rem; }
+.actions a, .thread { display: flex; align-items: center; gap: 9px; padding: 12px 8px; font-size: .88rem; font-weight: 600; }
+.actions a:hover, .welcome a { color: var(--leaf); text-decoration: underline; }
+.thread { background: var(--leaf-soft); border-radius: 10px; color: var(--forest); overflow: hidden; }
+.thread svg { flex-shrink: 0; }
+.thread span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.context { overflow-wrap: anywhere; }
+.context h2 { font: bold 22px var(--display); margin: 0 0 20px; }
+.context h3 { font-size: .95rem; margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); }
+.context p { margin: 6px 0; font-size: .86rem; color: var(--ink-2); }
+.context dl { display: grid; gap: 6px; }
+.context dl div { display: flex; flex-wrap: wrap; padding: 9px; font-size: .86rem; justify-content: space-between; border-radius: 8px; background: var(--sunken); }
+.context dl div:last-child { background: var(--leaf-soft); }
+.context dd { margin: 0; font-weight: bold; }
+.context a { width: 100%; margin-top: 12px; font-size: .88rem; }
+.privacy summary { color: var(--leaf); }
 .conversation {
   display: flex;
   flex-direction: column;
   background: #fffffffa;
-  min-height: min(680px, 81svh);
+  min-height: min(740px, 78svh);
 }
 .conversation :global(.chat) { flex: 1; align-content: start; min-height: 210px; }
 .conversation :global(.bubble) { min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
-.conversation :global(.bubble.me) { background: #086c70; }
+.conversation :global(.bubble.me) { background: var(--leaf); }
 .conversation :global(.bubble.bot) { background: #f5faf9; border-color: #dbeae6; }
 .conversation summary, .conversation button { cursor: pointer; }
 .conversation :global(.suggestions) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
@@ -59,21 +61,24 @@
 .conversation :global(.composer) { padding: 6px; border: 1px solid #adcbc5; border-radius: 18px; }
 .conversation :global(.composer):focus-within { box-shadow: 0 0 0 3px #d4f3ec; }
 .conversation :global(.composer) input { border: none; box-shadow: none; min-width: 0; padding: 0 10px; }
-.conversation :global(.composer) button { background: #c64b06; border: none; border-radius: 13px; }
+.conversation :global(.composer) button { background: var(--leaf); border: none; border-radius: 13px; }
 .welcome { text-align: center; padding: clamp(36px, 9vh, 110px) 12px 28px; }
 .welcome svg { color: #087b82; }
 .welcome h2 { font-size: clamp(1.5rem,3vw,2rem); margin: 10px 0; letter-spacing: -.045em; }
 .welcome p { margin: auto; max-width: 380px; color: var(--ink-2); line-height: 1.6; }
 .privacy { font-size: .78rem; color: var(--ink-2); line-height: 1.6; margin-top: 14px; }
+@media (max-width: 1250px) {
+  .shell { grid-template-columns: minmax(0,1fr) 246px; }
+  .shell:not(:has(.context)) { grid-template-columns: minmax(0,1fr); }
+  .actions { grid-column: 1/-1; display: flex; justify-content: space-between; flex-wrap: wrap; padding: 0; border: none; background: none; box-shadow: none; }
+  .thread { display: none; }
+}
 @media (max-width: 820px) {
-  .shell { grid-template-columns: minmax(0,1fr); padding: 14px 12px 100px; gap: 12px; }
-  .controls { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
-  .controls h1 { grid-column: 1 / -1; }
-  .controls button, .controls a { padding: 6px; font-size: .8rem; }
-  .controls select { padding: 8px 4px; }
-  .art { display: none; }
-  .controls, .conversation { padding: 14px; border-radius: 16px; }
-  .conversation { min-height: 0; }
+  .shell { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+  .controls { width: 100%; }
+  .controls label { flex: 1; }
+  .controls select { max-width: none; padding: 8px; }
+  .conversation { padding: 14px; border-radius: 16px; min-height: 0; }
   .conversation :global(.chat) { flex: auto; min-height: 0; max-height: 46svh; }
   .conversation :global(.suggestions) button { font-size: .77rem; padding: 9px; gap: 6px; }
   .welcome { padding: 16px 4px; }

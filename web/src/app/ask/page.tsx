@@ -3,10 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { BookOpen, ChartNoAxesCombined, Plus, Droplets, Wind, ScanSearch, Satellite, CircleAlert, Database, LoaderCircle, MessageCircleQuestion, MessageSquare, SendHorizontal, Sparkles } from "lucide-react";
-import Orchard from "@/components/ui/Orchard";
+import { fmtMm, fmtDateTime, fmtDate, stageLabel, methodLabel } from "@/lib/labels";
 import styles from "./chat.module.css";
 import RequireRole from "@/components/ui/RequireRole";
-import { ApiError, askHistory, askQatra, clearAskContext, listPlots, rateAsk } from "@/lib/api";
+import { ApiError, askHistory, askQatra, clearAskContext, listPlots, listRecommendations, rateAsk } from "@/lib/api";
 import { withoutDemoPlot } from "@/lib/sample";
 import { useSession } from "@/lib/session";
 import type { AskAnswer, AskLanguage, AskSource, GenerationMode, Plot, Session } from "@/lib/types";
@@ -160,139 +160,192 @@ function Chat({ session }: { session: Session }) {
     }
   }
 
+  const selectedPlot = plots.find(p => p.public_id === plotId);
   return (
-    <main className={`page ${styles.shell}`}>
-      <aside className={styles.controls}>
-        <h1><MessageCircleQuestion size={26} /> Ask Qatra</h1>
-        <div className={styles.art}><Orchard /></div>
-        <label>Parcelle
+    <main className="page">
+      <header className="page-heading">
+        <div>
+          <span className="overline"><MessageCircleQuestion size={18} /> Assistant</span>
+          <h1>Ask Qatra</h1>
+          <p>Comprendre les données de votre parcelle</p>
+        </div>
+        <div className={styles.controls}>
+          <label>Parcelle
+            <select
+              className="select"
+              value={plotId}
+              disabled={busy}
+              onChange={(e) => {
+                setPlotId(e.target.value);
+                setQ("");
+                setMsgs([]);
+                setError(null);
+              }}
+              aria-label="Parcelle"
+            >
+              {plots.length === 0 && <option value="">Aucune parcelle</option>}
+              {plots.map((p) => (
+                <option key={p.public_id} value={p.public_id}>
+                  {p.public_id}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>Langue de réponse
           <select
             className="select"
-            value={plotId}
+            value={language}
             disabled={busy}
-            onChange={(e) => {
-              setPlotId(e.target.value);
-              setQ("");
-              setMsgs([]);
-              setError(null);
-            }}
-            aria-label="Parcelle"
+            onChange={(e) => setLanguage(e.target.value as AskLanguage | "")}
+            aria-label="Langue de la réponse"
           >
-            {plots.length === 0 && <option value="">Aucune parcelle</option>}
-            {plots.map((p) => (
-              <option key={p.public_id} value={p.public_id}>
-                {p.public_id}
+            {LANGUAGES.map((l) => (
+              <option key={l.value || "auto"} value={l.value}>
+                {l.label}
               </option>
             ))}
           </select>
-        </label>
-        <label>Langue de réponse
-        <select
-          className="select"
-          value={language}
-          disabled={busy}
-          onChange={(e) => setLanguage(e.target.value as AskLanguage | "")}
-          aria-label="Langue de la réponse"
-        >
-          {LANGUAGES.map((l) => (
-            <option key={l.value || "auto"} value={l.value}>
-              {l.label}
-            </option>
-          ))}
-        </select>
-        </label>
-        <button type="button" className="btn" onClick={clearChat} disabled={busy || loading || !plotId || !msgs.length}>
-          <Plus size={17} /> Nouvelle discussion
-        </button>
-        <Link href={`/ask/performance?plot=${encodeURIComponent(plotId)}`}>
-          <ChartNoAxesCombined size={17} /> Performances
-        </Link>
-      </aside>
-      <section className={styles.conversation} aria-label="Discussion">
-        <div className="chat" aria-live="polite">
-          {plotsError && (
-            <div className="notice error" role="alert">
-              <CircleAlert size={18} />
-              <span style={{ flex: 1 }}>Vos parcelles n&apos;ont pas pu être chargées. {plotsError}</span>
-              <button className="btn btn-sm" onClick={() => setPlotsAttempt((n) => n + 1)}>
-                Réessayer
-              </button>
-            </div>
-          )}
-          {!plotsError && !loading && msgs.length === 0 && (
-            <div className={styles.welcome}>
-              <Droplets size={32} />
-              <h2>{plotId ? "Que souhaitez-vous savoir ?" : "Ajoutez une parcelle pour commencer"}</h2>
-              {plotId ? <p>Les réponses s’appuient sur les derniers résultats enregistrés pour votre parcelle.</p>
-                : <Link href="/farmer">Mes parcelles</Link>}
-            </div>
-          )}
-          {msgs.map((m) =>
-            m.from === "me" ? (
-              <div key={m.id} className="bubble me">
-                {m.text}
-              </div>
-            ) : (
-              <div key={m.id} className="bubble bot">
-                {m.answer && <Reply result={m.answer} />}
-                <Provenance msg={m} />
-                {m.metric_id && <Rating key={m.metric_id} initial={m.helpful ?? null}
-                  token={session.token} plot={plotId} id={m.metric_id} />}
-              </div>
-            ),
-          )}
-          {(busy || loading) && (
-            <div className="bubble bot" role="status">
-              <LoaderCircle className="spin" size={16} />
-              <span className="small muted">{loading ? "Chargement de la discussion…" : "Qatra prépare la réponse…"}</span>
-            </div>
-          )}
-          <div ref={end} />
+          </label>
         </div>
-
-        {error && (
-          <div className="notice error" role="alert" style={{ marginTop: 12 }}>
-            <CircleAlert size={18} />
-            <span>{error}</span>
-          </div>
-        )}
-
-        <div className="suggestions">
-          {SUGGESTIONS.map((question, i) => {
-            const Icon = [Droplets, Wind, ScanSearch, Satellite][i];
-            return <button key={question} type="button" onClick={() => send(question)} disabled={busy || loading || !plotId}>
-              <Icon size={17} />{question}
-            </button>;
-          })}
-        </div>
-
-        <form
-          className="composer"
-          onSubmit={(e) => {
-            e.preventDefault();
-            send(q);
-          }}
-        >
-          <input
-            className="input"
-            placeholder="Posez votre question…"
-            value={q}
-            maxLength={1000}
-            disabled={busy}
-            onChange={(e) => setQ(e.target.value)}
-            aria-label="Votre question"
-          />
-          <button className="btn btn-primary" type="submit" disabled={busy || loading || !q.trim() || !plotId} aria-label="Envoyer">
-            <SendHorizontal size={17} />
+      </header>
+      <div className={styles.shell}>
+        <aside className={styles.actions}>
+          <button type="button" className="btn btn-primary" onClick={clearChat} disabled={busy || loading || !plotId || !msgs.length}>
+            <Plus size={17} /> Nouvelle discussion
           </button>
-        </form>
-        <details className={styles.privacy}>
-          <summary>Mémoire et confidentialité</summary>
-          Votre nom et vos échanges sont conservés par parcelle jusqu’à « Nouvelle discussion ».
-          Les 12 derniers échanges peuvent être transmis au modèle IA, avec les réponses agricoles résumées par sujet.
-        </details>
-      </section>
+          <div className={styles.thread}>
+            <MessageSquare size={17} />
+            <span>{msgs.find(m => m.from === "me")?.text || "Discussion en cours"}</span>
+          </div>
+          <Link href={`/ask/performance?plot=${encodeURIComponent(plotId)}`}>
+            <ChartNoAxesCombined size={17} /> Performances
+          </Link>
+        </aside>
+        <section className={styles.conversation} aria-label="Discussion">
+          <div className="chat" aria-live="polite">
+            {plotsError && (
+              <div className="notice error" role="alert">
+                <CircleAlert size={18} />
+                <span style={{ flex: 1 }}>Vos parcelles n&apos;ont pas pu être chargées. {plotsError}</span>
+                <button className="btn btn-sm" onClick={() => setPlotsAttempt((n) => n + 1)}>
+                  Réessayer
+                </button>
+              </div>
+            )}
+            {!plotsError && !loading && msgs.length === 0 && (
+              <div className={styles.welcome}>
+                <Droplets size={32} />
+                <h2>{plotId ? "Que souhaitez-vous savoir ?" : "Ajoutez une parcelle pour commencer"}</h2>
+                {plotId ? <p>Les réponses s’appuient sur les derniers résultats enregistrés pour votre parcelle.</p>
+                  : <Link href="/farmer">Mes parcelles</Link>}
+              </div>
+            )}
+            {msgs.map((m) =>
+              m.from === "me" ? (
+                <div key={m.id} className="bubble me">
+                  {m.text}
+                </div>
+              ) : (
+                <div key={m.id} className="bubble bot">
+                  {m.answer && <Reply result={m.answer} />}
+                  <Provenance msg={m} />
+                  {m.metric_id && <Rating key={m.metric_id} initial={m.helpful ?? null}
+                    token={session.token} plot={plotId} id={m.metric_id} />}
+                </div>
+              ),
+            )}
+            {(busy || loading) && (
+              <div className="bubble bot" role="status">
+                <LoaderCircle className="spin" size={16} />
+                <span className="small muted">{loading ? "Chargement de la discussion…" : "Qatra prépare la réponse…"}</span>
+              </div>
+            )}
+            <div ref={end} />
+          </div>
+
+          {error && (
+            <div className="notice error" role="alert" style={{ marginTop: 12 }}>
+              <CircleAlert size={18} />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div className="suggestions">
+            {SUGGESTIONS.map((question, i) => {
+              const Icon = [Droplets, Wind, ScanSearch, Satellite][i];
+              return <button key={question} type="button" onClick={() => send(question)} disabled={busy || loading || !plotId}>
+                <Icon size={17} />{question}
+              </button>;
+            })}
+          </div>
+
+          <form
+            className="composer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              send(q);
+            }}
+          >
+            <input
+              className="input"
+              placeholder="Posez votre question…"
+              value={q}
+              maxLength={1000}
+              disabled={busy}
+              onChange={(e) => setQ(e.target.value)}
+              aria-label="Votre question"
+            />
+            <button className="btn btn-primary" type="submit" disabled={busy || loading || !q.trim() || !plotId} aria-label="Envoyer">
+              <SendHorizontal size={17} />
+            </button>
+          </form>
+          <details className={styles.privacy}>
+            <summary>Mémoire et confidentialité</summary>
+            Votre nom et vos échanges sont conservés par parcelle jusqu’à « Nouvelle discussion ».
+            Les 12 derniers échanges peuvent être transmis au modèle IA, avec les réponses agricoles résumées par sujet.
+          </details>
+        </section>
+        {selectedPlot && <ParcelContext key={plotId} token={session.token} plot={selectedPlot} />}
+      </div>
     </main>
+  );
+}
+
+type Calculation = Awaited<ReturnType<typeof listRecommendations>>[number];
+
+function ParcelContext({ token, plot }: { token: string; plot: Plot }) {
+  const [row, setRow] = useState<Calculation | null>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    listRecommendations(token, plot.public_id)
+      .then(rows => { if (active) setRow(rows[0] ?? null); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [token, plot.public_id]);
+  const rec = row?.payload;
+  const id = encodeURIComponent(plot.public_id);
+  const dose = rec?.status === "show_dose" ? rec.display_dose ?? rec.gross_irrigation_mm : null;
+  return (
+    <aside className={styles.context}>
+      <h2>Contexte de la parcelle</h2>
+      <strong>{plot.public_id} · {fmtMm(plot.area_ha)} ha</strong>
+      <p>{stageLabel(plot.stage)} · {methodLabel(plot.irrigation_method)}</p>
+      {row && rec ? <>
+        <h3>Dernier calcul enregistré</h3>
+        <p>{fmtDateTime(row.created_at)}</p>
+        <dl>
+          {([["ETc", rec.etc_mm], ["Pluie utile", rec.effective_rain_mm], ["Dose indicative", dose]] as const).map(([label, value]) =>
+            <div key={label}><dt>{label}</dt><dd>{value == null ? "—" : `${fmtMm(value)} mm`}</dd></div>
+          )}
+        </dl>
+        {rec.status === "needs_check" && <p>Résultat à vérifier</p>}
+        <h3>Image du calcul</h3>
+        <p>{rec.ndvi_observed_at ? fmtDate(rec.ndvi_observed_at) : "Aucune image disponible"}</p>
+      </> : <p>{failed ? "Historique indisponible" : row === null ? "Aucun calcul enregistré" : "Chargement…"}</p>}
+      <Link className="btn btn-primary" href={`/farmer?plot=${id}`}>Voir la parcelle</Link>
+      <Link className="btn" href={`/satellite?plot=${id}`}>Observations satellite</Link>
+    </aside>
   );
 }
 

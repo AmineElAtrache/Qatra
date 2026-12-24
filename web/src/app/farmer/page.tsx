@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import dynamic from "next/dynamic";
 import {
   CircleAlert,
@@ -107,7 +108,8 @@ function Workspace({ session }: { session: Session }) {
         list.map(async (p) => [p.public_id, await listRecommendations(session.token, p.public_id).catch(() => [])] as const),
       );
       setHistory(Object.fromEntries(entries));
-      setSelected((cur) => (cur && list.some((plot) => plot.public_id === cur) ? cur : list[0]?.public_id ?? null));
+      const requested = new URLSearchParams(window.location.search).get("plot");
+      setSelected((cur) => list.find(p => p.public_id === (cur ?? requested))?.public_id ?? list[0]?.public_id ?? null);
     } catch (e) {
       handleError(e, setLoadError);
     } finally {
@@ -357,14 +359,31 @@ function Workspace({ session }: { session: Session }) {
   const suggestedId = nextPlotId(plots.map((plot) => plot.public_id));
 
   return (
-    <main className="page">
+    <main className="page farmer-page">
+      <header className="page-heading">
+        <div>
+          <span className="overline"><Sprout size={16} /> Espace agriculteur</span>
+          <h1>{editing ? "Modifier la parcelle" : formRing || drawing ? "Nouvelle parcelle" : current ? "Mes parcelles" : "Mon verger"}</h1>
+          {current && <p>{stageLabel(current.stage)} · {fmtMm(current.area_ha)} ha · {methodLabel(current.irrigation_method)}</p>}
+        </div>
+        {current && !editing && !formRing && (
+          <div className="action-row">
+            <select className="select" aria-label="Parcelle active" value={current.public_id} disabled={drawing || running}
+              onChange={event => setSelected(event.target.value)}>
+              {plots.map(plot => <option key={plot.public_id}>{plot.public_id}</option>)}
+            </select>
+            <Link className="btn" href={`/satellite?plot=${encodeURIComponent(current.public_id)}`}>Satellite ↗</Link>
+            <Link className="btn btn-primary" href={`/ask?plot=${encodeURIComponent(current.public_id)}`}>Ask Qatra ↗</Link>
+          </div>
+        )}
+      </header>
       <div className="workspace">
         <div className="workspace-map">
           <div className="mapbox">
             <PlotMap
               plots={mapPlots}
               selected={selected}
-              onSelect={(id) => !drawing && !editing && setSelected(id)}
+              onSelect={(id) => !drawing && !editing && !running && !formRing && setSelected(id)}
               drawing={drawing}
               draft={formRing ? formRing.slice(0, -1) : editRing && !drawing ? editRing.slice(0, -1) : draft}
               onAddPoint={(p) => setDraft((d) => [...d, p])}
@@ -444,8 +463,112 @@ function Workspace({ session }: { session: Session }) {
                 </div>
               )}
 
-              <section className="panel" aria-labelledby="telegram-title">
-                <h2 className="panel-title" id="telegram-title">Notifications Telegram</h2>
+              {(!current || loadError) && (
+                <section className="panel">
+                  <h2 className="panel-title">
+                    <Sprout size={18} /> Mes parcelles
+                  </h2>
+                  {loading ? (
+                    <div className="empty">
+                      <LoaderCircle className="spin" size={22} />
+                    </div>
+                  ) : loadError ? (
+                    <div className="empty" role="alert">
+                      <CircleAlert size={26} />
+                      <strong>Vos parcelles n&apos;ont pas pu être chargées</strong>
+                      <span className="small">{loadError}</span>
+                      <button className="btn btn-sm" onClick={load}>
+                        <RefreshCw size={15} /> Réessayer
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="first-plot">
+                      <h3>Ajoutez votre première parcelle</h3>
+                      <ol>
+                        <li>Zoomez sur votre verger et tracez son contour.</li>
+                        <li>Précisez la culture et le mode d’irrigation.</li>
+                        <li>Lancez le calcul pour obtenir une estimation.</li>
+                      </ol>
+                      <Link className="btn" href="/demo">Voir un exemple →</Link>
+                    </div>
+                  )}
+                </section>
+              )}
+              {current && !loadError && (
+                <>
+                  <div className="panel run-bar" style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                    <span style={{ flex: 1, minWidth: 180 }}>
+                      <strong>{current.public_id}</strong>
+                      <span className="small muted" style={{ display: "block" }}>
+                        {rows[0] ? `Dernier calcul ${fmtDate(rows[0].created_at)}` : "Jamais calculée"}
+                      </span>
+                    </span>
+                    <button className="btn" onClick={startEdit} disabled={running || drawing}>
+                      <Settings2 size={17} /> Modifier
+                    </button>
+                    <button className="btn btn-drop" onClick={run} disabled={running} aria-busy={running}>
+                      {running ? <LoaderCircle className="spin" size={17} /> : <RefreshCw size={17} />}
+                      {running ? "Calcul en cours…" : resultOutdated ? "Recalculer" : "Calculer aujourd'hui"}
+                    </button>
+                  </div>
+
+                  {latest && resultOutdated && (
+                    <div className="notice" role="status" style={{ marginTop: 14, alignItems: "center", flexWrap: "wrap" }}>
+                      <TriangleAlert size={18} />
+                      <span style={{ flex: 1, minWidth: 200 }}>
+                        Parcelle modifiée après ce calcul du {fmtDate(rows[0].created_at)}. Ce résultat utilise les
+                        anciennes données : recalculez pour un conseil à jour.
+                      </span>
+                      <button className="btn btn-drop btn-sm" onClick={run} disabled={running}>
+                        <RefreshCw size={15} /> Recalculer
+                      </button>
+                    </div>
+                  )}
+
+                  {latest && !resultOutdated ? (
+                    <div style={{ marginTop: 14 }}>
+                      <TodayCard rec={latest} computedAt={rows[0].created_at} />
+                    </div>
+                  ) : !resultOutdated && (
+                    <div className="panel empty">
+                      <RefreshCw size={24} />
+                      <span className="small">Lancez le calcul pour obtenir la recommandation du jour.</span>
+                    </div>
+                  )}
+
+                  {rows.length > 1 && <History rows={rows} />}
+                </>
+              )}
+              {plots.length > 1 && !loadError && (
+                <details className="panel telegram">
+                  <summary>Toutes mes parcelles ({plots.length})</summary>
+                  <div className="plot-list">
+                    {plots.map((p) => (
+                      <button
+                        key={p.public_id}
+                        className="plot-row" disabled={running || drawing}
+                        aria-pressed={p.public_id === selected}
+                        onClick={() => setSelected(p.public_id)}
+                      >
+                        <span className="plot-icon">
+                          <Sprout size={17} />
+                        </span>
+                        <span>
+                          <span className="id">{p.public_id}</span>
+                          <span className="small muted" style={{ display: "block" }}>
+                            {stageLabel(p.stage)}, {methodLabel(p.irrigation_method).toLowerCase()},{" "}
+                            <span className="num">{fmtMm(p.area_ha)} ha</span>
+                          </span>
+                        </span>
+                        <StatusBadge status={(history[p.public_id]?.[0]?.payload.status ?? null)} />
+                      </button>
+                    ))}
+                  </div>
+
+                </details>
+              )}
+              <details className="panel telegram">
+                <summary id="telegram-title">Notifications Telegram</summary>
                 <p className="small muted">
                   {telegramStatus?.connected && telegramStatus.notifications_enabled
                     ? "Ce compte Telegram est associé à votre compte Qatra et reçoit ses alertes."
@@ -477,102 +600,7 @@ function Workspace({ session }: { session: Session }) {
                     </button>
                   )}
                 </div>
-              </section>
-
-              <section className="panel">
-                <h2 className="panel-title">
-                  <Sprout size={18} /> Mes parcelles
-                </h2>
-                {loading ? (
-                  <div className="empty">
-                    <LoaderCircle className="spin" size={22} />
-                  </div>
-                ) : loadError ? (
-                  <div className="empty" role="alert">
-                    <CircleAlert size={26} />
-                    <strong>Vos parcelles n&apos;ont pas pu être chargées</strong>
-                    <span className="small">{loadError}</span>
-                    <button className="btn btn-sm" onClick={load}>
-                      <RefreshCw size={15} /> Réessayer
-                    </button>
-                  </div>
-                ) : plots.length === 0 ? (
-                  <div className="empty">
-                    <PenLine size={26} />
-                    <strong>Aucune parcelle pour l&apos;instant</strong>
-                    <span className="small">Dessinez le contour de votre verger sur la carte pour commencer.</span>
-                  </div>
-                ) : (
-                  <div className="plot-list">
-                    {plots.map((p) => (
-                      <button
-                        key={p.public_id}
-                        className="plot-row"
-                        aria-pressed={p.public_id === selected}
-                        onClick={() => setSelected(p.public_id)}
-                      >
-                        <span className="plot-icon">
-                          <Sprout size={17} />
-                        </span>
-                        <span>
-                          <span className="id">{p.public_id}</span>
-                          <span className="small muted" style={{ display: "block" }}>
-                            {stageLabel(p.stage)}, {methodLabel(p.irrigation_method).toLowerCase()},{" "}
-                            <span className="num">{fmtMm(p.area_ha)} ha</span>
-                          </span>
-                        </span>
-                        <StatusBadge status={(history[p.public_id]?.[0]?.payload.status ?? null) as never} />
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              {current && (
-                <>
-                  <div className="panel run-bar" style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                    <span style={{ flex: 1, minWidth: 180 }}>
-                      <strong>{current.public_id}</strong>
-                      <span className="small muted" style={{ display: "block" }}>
-                        {rows[0] ? `Dernier calcul ${fmtDate(rows[0].created_at)}` : "Jamais calculée"}
-                      </span>
-                    </span>
-                    <button className="btn" onClick={startEdit} disabled={running || drawing}>
-                      <Settings2 size={17} /> Modifier
-                    </button>
-                    <button className="btn btn-drop" onClick={run} disabled={running} aria-busy={running}>
-                      {running ? <LoaderCircle className="spin" size={17} /> : <RefreshCw size={17} />}
-                      {running ? "Calcul en cours…" : resultOutdated ? "Recalculer" : "Calculer aujourd'hui"}
-                    </button>
-                  </div>
-
-                  {latest && resultOutdated && (
-                    <div className="notice" role="status" style={{ marginTop: 14, alignItems: "center", flexWrap: "wrap" }}>
-                      <TriangleAlert size={18} />
-                      <span style={{ flex: 1, minWidth: 200 }}>
-                        Parcelle modifiée après ce calcul du {fmtDate(rows[0].created_at)}. Ce résultat utilise les
-                        anciennes données : recalculez pour un conseil à jour.
-                      </span>
-                      <button className="btn btn-drop btn-sm" onClick={run} disabled={running}>
-                        <RefreshCw size={15} /> Recalculer
-                      </button>
-                    </div>
-                  )}
-
-                  {latest ? (
-                    <div style={{ marginTop: 14 }}>
-                      <TodayCard rec={latest} computedAt={rows[0].created_at} />
-                    </div>
-                  ) : (
-                    <div className="panel empty">
-                      <RefreshCw size={24} />
-                      <span className="small">Lancez le calcul pour obtenir la recommandation du jour.</span>
-                    </div>
-                  )}
-
-                  {rows.length > 1 && <History rows={rows} />}
-                </>
-              )}
+              </details>
             </>
           )}
         </div>

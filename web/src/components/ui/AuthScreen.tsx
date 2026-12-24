@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, CircleAlert, Eye, EyeOff, LoaderCircle, Sprout, Users } from "lucide-react";
-import Orchard from "./Orchard";
 import Logo from "./Logo";
 import { login, register } from "@/lib/api";
 import { useSession } from "@/lib/session";
@@ -47,11 +46,18 @@ export default function AuthScreen({ initialMode = "login" }: { initialMode?: "l
         <Link className="logo" href="/" aria-label="Qatra, accueil"><Logo size={32} />Qatra</Link>
         <div className="auth-landscape">
           <p>L’eau juste,<br /><strong>parcelle par parcelle.</strong></p>
-          <Orchard />
+          <span>Estimez les besoins en eau de vos agrumes et suivez vos vergers au fil de la saison.</span>
         </div>
       </div>
       <section className="auth-form">
         <div>
+          {mode === "register" ? (
+            <ol className="join-steps" aria-label="Premiers pas">
+              <li aria-current="step">Compte</li>
+              <li>{role === "farmer" ? "Parcelle" : "Attribution"}</li>
+              <li>{role === "farmer" ? "Résultats" : "Suivi"}</li>
+            </ol>
+          ) : <span className="overline"><Sprout size={16} /> Agriculteur ou conseiller</span>}
           <h1>{mode === "login" ? "Se connecter" : "Créer un compte"}</h1>
           <p className="muted small" style={{ margin: "0 0 20px" }}>
             {mode === "login" ? "Pas encore de compte ? " : "Déjà inscrit ? "}
@@ -67,22 +73,23 @@ export default function AuthScreen({ initialMode = "login" }: { initialMode?: "l
                   <span className="field-label">Je suis</span>
                   <div className="segmented" role="group" aria-label="Rôle">
                     <button type="button" aria-pressed={role === "farmer"} onClick={() => setRole("farmer")}>
-                      <Sprout size={16} /> Agriculteur
+                      <Sprout size={22} /><span>Agriculteur<small>Je gère mes parcelles</small></span>
                     </button>
                     <button type="button" aria-pressed={role === "advisor"} onClick={() => setRole("advisor")}>
-                      <Users size={16} /> Conseiller
+                      <Users size={22} /><span>Conseiller<small>Je suis les vergers</small></span>
                     </button>
                   </div>
                 </div>
                 <div className="field">
                   <label htmlFor="name">Nom complet</label>
-                  <input id="name" className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
+                  <input placeholder="Votre nom et prénom" id="name" className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
                 </div>
               </>
             )}
             <div className="field">
               <label htmlFor="email">E-mail</label>
               <input
+                placeholder="Votre adresse e-mail"
                 id="email"
                 className="input"
                 type="email"
@@ -96,7 +103,8 @@ export default function AuthScreen({ initialMode = "login" }: { initialMode?: "l
               <label htmlFor="password">Mot de passe</label>
               <div className="password-field">
               <input
-                id="password"
+                placeholder="Votre mot de passe"
+                  id="password"
                 className="input"
                 type={visible ? "text" : "password"}
                 required

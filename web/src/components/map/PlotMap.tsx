@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CircleMarker,
   ImageOverlay,
@@ -43,6 +43,11 @@ type Props = {
 };
 
 export default function PlotMap({ plots, selected, onSelect, drawing = false, draft = [], onAddPoint, overlayOpacity = 0.62, rasterOverlay }: Props) {
+  const [tileError, setTileError] = useState(false);
+  const tileEvents = {
+    tileerror: () => setTileError(true),
+    tileload: () => setTileError(false),
+  };
   const selectedPlot = plots.find((plot) => plot.id === selected);
 
   return (
@@ -50,6 +55,7 @@ export default function PlotMap({ plots, selected, onSelect, drawing = false, dr
       <LayersControl position="topright">
         <LayersControl.BaseLayer checked name="Satellite">
           <TileLayer
+            eventHandlers={tileEvents}
             attribution="Imagerie &copy; Esri, Maxar, Earthstar Geographics"
             url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
             maxZoom={19}
@@ -57,6 +63,7 @@ export default function PlotMap({ plots, selected, onSelect, drawing = false, dr
         </LayersControl.BaseLayer>
         <LayersControl.BaseLayer name="Plan">
           <TileLayer
+            eventHandlers={tileEvents}
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             maxZoom={19}
@@ -132,6 +139,11 @@ export default function PlotMap({ plots, selected, onSelect, drawing = false, dr
 
       <ClickCapture enabled={drawing} onAddPoint={onAddPoint} />
       <FitSelection plots={plots} selected={selected} rasterOverlay={rasterOverlay} />
+      {tileError && (
+        <div className="tile-notice" role="status">
+          Fond de carte incomplet. Essayez un autre fond via le sélecteur de couches.
+        </div>
+      )}
       <Controls />
     </MapContainer>
   );
@@ -174,7 +186,7 @@ function FitSelection({ plots, selected, rasterOverlay }: { plots: MapPlot[]; se
       return;
     }
     if (p.ring && p.ring.length >= 4) {
-      map.flyToBounds(L.latLngBounds(toLatLng(p.ring)), { maxZoom: 17, padding: [40, 40], duration: 0.8 });
+      map.fitBounds(L.latLngBounds(toLatLng(p.ring)), { maxZoom: 17, padding: [40, 40], animate: false });
     } else if (p.point) {
       map.flyTo(p.point, 15, { duration: 0.8 });
     }

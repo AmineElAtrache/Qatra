@@ -64,11 +64,11 @@ export default function TodayCard({
     : "Non évalué";
 
   return (
-    <section className="panel" aria-labelledby="today-title">
+    <section className="panel result-card" aria-labelledby="today-title">
       <div className="today-head">
         <h2 id="today-title">{sample ? `Exemple sur ${rec.plot_id}` : `Résultat pour ${rec.plot_id}`}</h2>
         <div className="chips">
-          {sample && <span className="badge sample">Exemple du contrat</span>}
+          {sample && <span className="badge sample">Démonstration</span>}
           <StatusBadge status={rec.status} />
         </div>
       </div>
@@ -83,17 +83,19 @@ export default function TodayCard({
 
       {dose !== null ? (
         <div className="dose">
-          <p className="dose-caption">Dose à apporter</p>
-          <p className="dose-value num">
-            {fmtMm(dose)}
-            <small>mm</small>
-          </p>
-          <p className="dose-caption">en {methodLabel(rec.irrigation_method).toLowerCase()}, efficience comprise</p>
-          {volumeM3 !== null && rec.area_ha != null && (
-            <p className="small muted num" style={{ margin: "8px 0 0" }}>
-              Volume indicatif pour {fmtMm(rec.area_ha)} ha : {volumeM3.toLocaleString("fr-FR")} m³
-            </p>
-          )}
+          <div className="dose-pair">
+            <div>
+              <p className="dose-caption">Dose indicative</p>
+              <p className="dose-value num">{fmtMm(dose)} <small>mm</small></p>
+            </div>
+            {volumeM3 !== null && rec.area_ha != null && (
+              <div>
+                <p className="dose-caption">Volume pour {fmtMm(rec.area_ha)} ha</p>
+                <p className="dose-value num">{volumeM3.toLocaleString("fr-FR")} <small>m³</small></p>
+              </div>
+            )}
+          </div>
+          <p className="dose-caption">{methodLabel(rec.irrigation_method)} · efficience comprise</p>
           <Ledger rec={rec} />
         </div>
       ) : (

@@ -33,6 +33,7 @@ import {
   getAuthenticatedImage, downloadAuthenticatedArtifact,
   getPrithviArtifactJson,
 } from "@/lib/api";
+import { daysSince } from "@/lib/labels";
 import { ringFromFeature } from "@/lib/geo";
 import { farmerAnalysisSummary } from "@/lib/prithvi-farmer";
 import { useSession } from "@/lib/session";
@@ -272,11 +273,11 @@ function SatelliteWorkspace({ session }: { session: Session }) {
       <header className="satellite-page-heading">
         <div>
           <span className="satellite-eyebrow">
-            <Satellite size={16} /> OBSERVATION SATELLITE
+            <Satellite size={16} /> SENTINEL-2
           </span>
-          <h1>Suivez l&apos;évolution de votre parcelle</h1>
+          <h1>Observations satellite</h1>
           <p>
-            Suivez la végétation et son humidité spectrale avec les observations satellites disponibles.
+            Comparez la végétation et l’humidité spectrale de votre parcelle.
           </p>
         </div>
         {plots.length > 0 && (
@@ -316,7 +317,7 @@ function SatelliteWorkspace({ session }: { session: Session }) {
           </button>
         </div>
       )}
-      {loading ? (
+      {error ? null : loading ? (
         <div className="panel empty">
           <LoaderCircle className="spin" />
           Chargement des parcelles…
@@ -421,6 +422,7 @@ function Analysis({
   const observed =
     acquisitions.find((item) => item.scene_id === comparison?.later_scene_id) ??
     acquisitions[acquisitions.length - 1];
+  const imageAge = daysSince(observed?.observed_at);
   const currentLayer = LAYERS.find((item) => item.key === layer)!;
   const activeOverlay =
     overlay?.layer === layer && overlay.analysisId === report?.analysis_id
@@ -638,6 +640,16 @@ function Analysis({
         </div>
       )}
       {busy && <p className="notice" role="status"><LoaderCircle size={16} className="spin" /> Analyse des acquisitions Sentinel-2 et préparation des tendances…</p>}
+      {observed && (
+        <div className="image-summary">
+          <CalendarDays size={19} />
+          <strong>Image analysée · {displayDate(observed.observed_at)}</strong>
+          {imageAge !== null && <span>{imageAge === 0 ? "Aujourd’hui" : `Il y a ${imageAge} j`}</span>}
+          {observed.valid_pixel_pct != null && <span>{Math.round(observed.valid_pixel_pct)} % de pixels valides</span>}
+          {imageAge !== null && imageAge > 14 && <strong className="badge check">Image de plus de deux semaines</strong>}
+          {session.role === "farmer" && <Link className="btn btn-sm" href={`/ask?plot=${encodeURIComponent(plot.public_id)}&language=${language}`}>Ask Qatra ↗</Link>}
+        </div>
+      )}
       <div className="satellite-workspace" aria-busy={busy}>
         <section
           className="satellite-map-card"
@@ -772,11 +784,11 @@ function Analysis({
                 </p>
                 <div className="satellite-metrics">
                   <div>
-                    <span>État apparent de la végétation</span>
+                    <span>Végétation · NDVI</span>
                     <strong>{number(observed.ndvi)}</strong>
                   </div>
                   <div>
-                    <span>Humidité apparente végétation / surface</span>
+                    <span>Humidité spectrale · NDMI</span>
                     <strong>{number(observed.ndmi)}</strong>
                   </div>
                 </div>
