@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.services.ask.providers import gemini_json
 
 Language = Literal["fr", "ar", "en"]
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 LANGUAGE_NAMES = {"fr": "French", "ar": "simple Modern Standard Arabic", "en": "English"}
 RESPONSE_SCHEMA = {
     "type": "OBJECT",
@@ -85,6 +85,7 @@ def evidence_from_report(report: dict[str, Any]) -> dict[str, Any]:
         if isinstance(anomaly.get("reason"), str)
         and re.fullmatch(r"[a-z0-9_]{1,64}", anomaly["reason"]) else None,
         "anomalous_patches": _bounded_int(anomaly.get("anomalous_patches")),
+        "index_only_patches": _bounded_int(comparison.get("classical_only_anomalies")),
         "valid_patch_pct": _bounded_pct(anomaly.get("valid_patch_pct")),
         "location": {
             key: _bounded_int(location.get(source))
@@ -225,8 +226,23 @@ def fallback_content(evidence: dict[str, Any], language: Language) -> dict[str, 
             actions.append("Try another period or wait for more usable images.")
         limitation = "Images alone cannot confirm the cause of a change or an agricultural problem."
 
+    if _indices_only(evidence):
+        observed = {
+            "fr": "Prithvi ne signale aucun changement inhabituel. D’autres mesures tirées des images montrent toutefois des variations dans le secteur. Elles peuvent se situer en dehors de votre parcelle.",
+            "en": "Prithvi found no unusual changes. Other measurements from the images show changes in the area. They may be outside your field.",
+            "ar": "لم يرصد بريثفي تغيرات غير معتادة. لكن قياسات أخرى من الصور أظهرت تغيرات في المنطقة، وقد تكون خارج حدود حقلك.",
+        }[language]
+        why = ""
     content = {"observed": observed, "flag_reason": why, "actions": actions[:3], "limitations": limitation}
     return {**content, "mode": "template", "retryable": True}
+
+
+def _indices_only(evidence: dict[str, Any]) -> bool:
+    return (
+        evidence["status"] in {"complete", "partial"}
+        and evidence["anomalous_patches"] == 0
+        and bool(evidence.get("index_only_patches"))
+    )
 
 
 async def generate_explanation(evidence: dict[str, Any], language: Language) -> dict[str, Any]:
@@ -240,6 +256,9 @@ async def generate_explanation(evidence: dict[str, Any], language: Language) -> 
         "Write in short plain language in the requested language. Do not write digits, dates, scores, "
         "technical band names, or unsupported facts. Return only the required JSON fields. "
         "If evidence is insufficient, say so and provide cautious checking steps."
+        " When anomalous_patches is zero or null, flag_reason must be an empty string. "
+        "A positive index_only_patches count means other measurements changed in the "
+        "surrounding area. Do not assume they overlap the parcel."
     )
     if language == "fr":
         system_prompt += (
@@ -257,7 +276,7 @@ async def generate_explanation(evidence: dict[str, Any], language: Language) -> 
     content = _valid_content(draft, evidence)
     if content is None:
         return fallback_content(evidence, language)
-    if language == "fr":
+    if language == "fr" or _indices_only(evidence):
         # Keep claims about parcel overlap tied to the geometry, even if the
         # draft is fluent. Gemini supplies the practical checks only.
         facts = fallback_content(evidence, language)

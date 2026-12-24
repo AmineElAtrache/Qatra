@@ -116,6 +116,25 @@ def test_french_observations_follow_the_geometry_not_the_draft(monkeypatch, loca
     assert result["mode"] == "gemini"
 
 
+@pytest.mark.parametrize("language, phrase", [
+    ("fr", "D’autres mesures"), ("en", "Other measurements"), ("ar", "قياسات أخرى"),
+])
+def test_index_only_changes_are_preserved_in_both_modes(monkeypatch, language, phrase):
+    async def draft(*_args):
+        return {"observed": "Nothing changed.", "flag_reason": "",
+                "actions": ["Check the soil."], "limitations": "Cause unknown."}
+
+    monkeypatch.setattr(explanation, "gemini_json", draft)
+    evidence = explanation.evidence_from_report({
+        "status": "complete", "anomaly_detection": {"anomalous_patches": 0},
+        "ndvi_ndmi_comparison": {"classical_only_anomalies": 5},
+    })
+    for result in (explanation.fallback_content(evidence, language),
+                   asyncio.run(explanation.generate_explanation(evidence, language))):
+        assert phrase in result["observed"]
+        assert result["flag_reason"] == ""
+
+
 def test_valid_gemini_content_is_returned_without_cache_metadata(monkeypatch):
     async def draft(*_args):
         return {
