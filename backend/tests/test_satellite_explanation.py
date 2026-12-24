@@ -42,6 +42,7 @@ def test_evidence_keeps_only_validated_report_facts():
         ({"anomalous_patches": None}, "", True),
         ({"anomalous_patches": None}, "A reason", False),
         ({"anomalous_patches": 2}, "", False),
+        ({"anomalous_patches": 2}, "   ", False),
         ({"anomalous_patches": 2}, "A reason", True),
     ],
 )
@@ -81,6 +82,38 @@ def test_unsupported_claims_and_measurements_use_deterministic_fallback(monkeypa
     assert result["mode"] == "template"
     assert result["retryable"] is True
     assert unsafe not in result["actions"]
+
+
+@pytest.mark.parametrize("location, phrase", [
+    (None, "On ne sait pas"),
+    ((0, 2, 0), "en dehors de ses limites"),
+    ((0, 1, 1), "On ne sait pas"),
+    ((1, 1, 0), "Les autres se trouvent à proximité"),
+    ((2, 0, 0), "au-delà de ses limites"),
+])
+def test_french_observations_follow_the_geometry_not_the_draft(monkeypatch, location, phrase):
+    async def draft(*_args):
+        return {
+            "observed": "Des observations sont disponibles.",
+            "flag_reason": "Le centre de la parcelle a changé.",
+            "actions": ["Comparez les feuilles sur place."],
+            "limitations": "La cause reste inconnue.",
+        }
+
+    monkeypatch.setattr(explanation, "gemini_json", draft)
+    summary = None if location is None else dict(
+        accounting_complete=True, intersecting_parcel=location[0],
+        surrounding_context=location[1], geographically_unresolved=location[2],
+    )
+    evidence = explanation.evidence_from_report({
+        "status": "complete", "anomaly_detection": {"anomalous_patches": 2},
+        "anomaly_location_summary": summary,
+    })
+    result = asyncio.run(explanation.generate_explanation(evidence, "fr"))
+    assert "changement inhabituel" in result["observed"]
+    assert phrase in result["flag_reason"]
+    assert result["actions"] == ["Comparez les feuilles sur place."]
+    assert result["mode"] == "gemini"
 
 
 def test_valid_gemini_content_is_returned_without_cache_metadata(monkeypatch):

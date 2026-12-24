@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.services.ask.providers import gemini_json
 
 Language = Literal["fr", "ar", "en"]
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 LANGUAGE_NAMES = {"fr": "French", "ar": "simple Modern Standard Arabic", "en": "English"}
 RESPONSE_SCHEMA = {
     "type": "OBJECT",
@@ -130,7 +130,7 @@ def _valid_content(value: Any, evidence: dict[str, Any]) -> dict[str, Any] | Non
     anomaly_count = evidence["anomalous_patches"]
     if (anomaly_count is None or anomaly_count == 0) and value["flag_reason"]:
         return None
-    if anomaly_count is not None and anomaly_count > 0 and not value["flag_reason"]:
+    if anomaly_count is not None and anomaly_count > 0 and not value["flag_reason"].strip():
         return None
     return {
         "observed": value["observed"].strip(),
@@ -153,23 +153,27 @@ def fallback_content(evidence: dict[str, Any], language: Language) -> dict[str, 
         elif anomaly_count == 0:
             observed = "Aucun signal inhabituel marqué n’a été relevé dans les zones analysables."
         else:
-            observed = "Des changements inhabituels ont été repérés dans de grandes zones autour du champ."
-        if location and location["overlap"] and location["nearby_only"]:
-            why = "Certaines zones recoupent le contour du champ et d’autres sont uniquement à proximité."
-        elif location and location["overlap"]:
-            why = "Certaines zones signalées recoupent une partie du contour, sans localiser précisément un problème."
-        elif location and location["nearby_only"]:
-            why = "Les zones signalées sont uniquement autour du champ; leur présence ne prouve pas un changement dans le champ."
-        elif anomaly_count is None or anomaly_count == 0:
+            observed = "Par rapport aux images précédentes, le satellite a repéré un changement inhabituel dans le secteur."
+        if not anomaly_count:
             why = ""
+        elif not location or location.get("unresolved") or any(
+            location.get(key) is None for key in ("overlap", "nearby_only", "unresolved")
+        ):
+            why = "Les images couvrent de grandes zones. On ne sait pas si le changement touche votre parcelle."
+        elif location["overlap"] and location["nearby_only"]:
+            why = "Certaines zones signalées recouvrent une partie de votre parcelle. Les autres se trouvent à proximité."
+        elif location and location["overlap"]:
+            why = "Une zone signalée recouvre au moins une partie de votre parcelle. Le changement peut aussi se situer au-delà de ses limites."
+        elif location and location["nearby_only"]:
+            why = "Le changement apparaît à proximité de votre parcelle, en dehors de ses limites."
         else:
             why = "Les zones sont larges et leur localisation par rapport au contour n’est pas déterminée."
-        actions = ["Observer sur place les cultures et le sol dans les parties accessibles."]
+        actions = ["Observez les plantes et le sol à plusieurs endroits de votre parcelle."]
         if anomaly_count:
-            actions.append("Vérifier si une récolte ou des travaux récents peuvent expliquer les différences.")
+            actions.append("Vérifiez si une récolte ou des travaux récents coïncident avec le changement.")
         if status != "complete" or evidence["missing_data_reasons"]:
-            actions.append("Essayer une autre période ou attendre de nouvelles images exploitables.")
-        limitation = "Les images seules ne confirment ni la cause d’un changement ni un diagnostic agricole."
+            actions.append("Essayez une autre période ou attendez de nouvelles images exploitables.")
+        limitation = "Les images seules ne permettent pas de connaître la cause d’un changement."
     elif language == "ar":
         if status == "unavailable":
             observed = "لا تكفي الملاحظات المتاحة للحكم على التغيرات."
@@ -237,6 +241,13 @@ async def generate_explanation(evidence: dict[str, Any], language: Language) -> 
         "technical band names, or unsupported facts. Return only the required JSON fields. "
         "If evidence is insufficient, say so and provide cautious checking steps."
     )
+    if language == "fr":
+        system_prompt += (
+            " Écrivez en français naturel avec les accents. Vouvoyez la personne. "
+            "Proposez des vérifications concrètes et courtes à l’impératif, par exemple "
+            "« Comparez les plantes et le sol à plusieurs endroits de votre parcelle. » "
+            "Si aucun changement inhabituel n’est signalé, laissez flag_reason vide."
+        )
     user_prompt = json.dumps(
         {"language": language_name, "authorized_analysis_evidence": evidence},
         ensure_ascii=False,
@@ -246,4 +257,9 @@ async def generate_explanation(evidence: dict[str, Any], language: Language) -> 
     content = _valid_content(draft, evidence)
     if content is None:
         return fallback_content(evidence, language)
+    if language == "fr":
+        # Keep claims about parcel overlap tied to the geometry, even if the
+        # draft is fluent. Gemini supplies the practical checks only.
+        facts = fallback_content(evidence, language)
+        content = {**facts, "actions": content["actions"]}
     return {**content, "mode": "gemini", "retryable": False}
