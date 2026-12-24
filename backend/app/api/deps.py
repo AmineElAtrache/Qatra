@@ -3,6 +3,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.config import settings
 from app.core.security import decode_token
 from app.domain.models import Farmer
 
@@ -27,6 +28,8 @@ def get_current_farmer(
     farmer = db.get(Farmer, user_id)
     if not farmer:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    if settings.production and farmer.email.casefold() in {"farmer@example.com", "advisor@example.com"}:
+        raise HTTPException(status_code=401, detail="Demo login disabled")
     if farmer.role not in ALLOWED_ROLES:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid role")
     return farmer

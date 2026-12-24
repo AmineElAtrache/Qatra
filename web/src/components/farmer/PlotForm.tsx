@@ -35,7 +35,11 @@ export default function PlotForm({
   onRedraw,
 }: Props) {
   const editing = Boolean(initial);
-  const [publicId, setPublicId] = useState(initial?.public_id ?? suggestedId);
+  const [publicId, setPublicId] = useState(() => {
+    if (initial) return initial.public_id;
+    const suffix = crypto.getRandomValues(new Uint32Array(1))[0].toString(36).toUpperCase();
+    return suggestedId + "-" + suffix;
+  });
   const [stage, setStage] = useState(initial?.stage ?? "");
   const [method, setMethod] = useState(initial?.irrigation_method ?? "drip");
   const [last, setLast] = useState(initial?.last_irrigation_on ?? "");
@@ -68,6 +72,7 @@ export default function PlotForm({
         onSubmit={(e) => {
           e.preventDefault();
           if (busy) return;
+          if (!editing && (!publicId.trim() || publicId.trim().toUpperCase() === "MA-001")) return;
           onSubmit({
             public_id: publicId.trim(),
             crop: "citrus",
@@ -85,6 +90,8 @@ export default function PlotForm({
             className="input"
             required
             maxLength={64}
+            pattern={editing ? undefined : "(?![Mm][Aa]-001$)[^/\\\\?#]+"}
+            title="Choisissez un nom sans barre oblique, point d’interrogation ou dièse. MA-001 est réservé à la démonstration."
             value={publicId}
             readOnly={editing}
             aria-describedby={editing ? "pid-help" : undefined}

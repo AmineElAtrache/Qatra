@@ -1,6 +1,6 @@
 import type { AdvisorPlot, AppNotification, AskAnswer, AskLanguage, Plot, PlotCreate, PlotUpdate, Recommendation, Session, SatelliteAnalysis, SatelliteAnalysisRequest, SatelliteLayer } from "./types";
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export function apiBase(): string {
   return API;
@@ -107,7 +107,13 @@ async function call<T>(path: string, init: RequestInit = {}, token?: string): Pr
     } catch {
       /* body not JSON */
     }
-    throw new ApiError(r.status, detail);
+    const messages: Record<string, string> = {
+      "public_id already exists": "Ce nom est déjà utilisé. Ajoutez un mot ou un numéro pour distinguer votre parcelle.",
+      "A valid advisor is required": "Aucun compte conseiller correspondant. Vérifiez l’adresse e-mail.",
+      "Email already registered": "Cette adresse est déjà utilisée. Connectez-vous avec votre compte.",
+      "Bad credentials": "Adresse e-mail ou mot de passe incorrect.",
+    };
+    throw new ApiError(r.status, messages[detail] ?? detail);
   }
   return r.json() as Promise<T>;
 }
@@ -137,6 +143,12 @@ export async function register(
 }
 
 export const listPlots = (token: string) => call<Plot[]>("/plots", {}, token);
+
+export const sharePlot = (token: string, id: string, email: string | null) =>
+  call<{ advisor_id: number | null }>(`/plots/${encodeURIComponent(id)}/advisor`, {
+    method: "PUT",
+    body: JSON.stringify(email ? { advisor_email: email } : { advisor_id: null }),
+  }, token);
 
 export const createPlot = (token: string, body: PlotCreate) =>
   call<Plot>("/plots", { method: "POST", body: JSON.stringify(body) }, token);

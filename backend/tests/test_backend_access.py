@@ -74,6 +74,15 @@ def test_owner_controls_assignment_and_private_routes(setup):
     assert client.put(route, json={"advisor_id": users[3].id}, headers=headers(users[1])).status_code == 404
     assert client.put(route, json={"advisor_id": users[1].id}, headers=headers(users[0])).status_code == 422
     assert client.put(route, json={"advisor_id": users[3].id}, headers=headers(users[0])).status_code == 200
+    assert client.put(route, json={}, headers=headers(users[0])).status_code == 422
+    assert client.put(route, json={"advisor_email": "missing@example.com"}, headers=headers(users[0])).status_code == 422
+    assert client.put(route, json={"advisor_id": None}, headers=headers(users[0])).json()["advisor_id"] is None
+    users[3].email = "advisor@example.com"
+    with setup[2]() as db:
+        db.get(Farmer, users[3].id).email = users[3].email
+        db.commit()
+    assert client.put(route, json={"advisor_email": users[3].email}, headers=headers(users[0])).json()["advisor_id"] == users[3].id
+    assert client.get("/api/v1/plots", headers=headers(users[0])).json()[0]["advisor_id"] == users[3].id
     assert client.get("/api/v1/advisor/plots", headers=headers(users[2])).json() == []
     assert client.get("/api/v1/plots/PRIVATE", headers=headers(users[0])).status_code == 404
     assert client.get("/api/v1/plots/PRIVATE/recommendations", headers=headers(users[0])).status_code == 404

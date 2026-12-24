@@ -124,9 +124,13 @@ async def telegram_webhook(
     x_telegram_bot_api_secret_token: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ) -> dict:
-    if settings.telegram_webhook_secret and x_telegram_bot_api_secret_token != settings.telegram_webhook_secret:
+    if not settings.telegram_webhook_secret or x_telegram_bot_api_secret_token != settings.telegram_webhook_secret:
         raise HTTPException(status_code=403, detail="Bad secret")
     body = await request.json()
+    return await handle_update(body, db)
+
+
+async def handle_update(body: dict, db: Session) -> dict:
     message = (body.get("message") or {})
     text = message.get("text") or ""
     chat = (message.get("chat") or {})
@@ -149,6 +153,9 @@ async def telegram_webhook(
         else:
             reply = _complete_link(db, link_token, chat_id)
         await _telegram_send(str(chat_id), reply)
+        return {"ok": True}
+    # Never answer from the shared offline snapshot in a deployed bot.
+    if settings.production:
         return {"ok": True}
     answer = await ask_qatra(text, language=language)
     return {"ok": True, "answer": answer}

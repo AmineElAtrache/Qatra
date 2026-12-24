@@ -28,6 +28,7 @@ import {
   getTelegramLinkStatus,
   getSatelliteOverlay,
   listPlots,
+  sharePlot,
   listRecommendations,
   pingNotifications,
   runRecommendation,
@@ -38,6 +39,42 @@ import { fmtDate, fmtDateTime, fmtMm, methodLabel, stageLabel } from "@/lib/labe
 import { nextPlotId, withoutDemoPlot } from "@/lib/sample";
 import { loadRings, saveRing, useSession } from "@/lib/session";
 import type { Plot, PlotUpdate, Recommendation, Session } from "@/lib/types";
+
+function AdvisorAccess({ plot, token, onChange }: {
+  plot: Plot; token: string; onChange: (id: number | null) => void;
+}) {
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  async function change(address: string | null) {
+    if (busy) return;
+    setBusy(true);
+    setNote("");
+    try {
+      const result = await sharePlot(token, plot.public_id, address);
+      onChange(result.advisor_id);
+      setEmail("");
+      setNote(address ? "Accès accordé à " + address : "Accès retiré.");
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : "Modification impossible.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <details className="panel" style={{ marginTop: 12 }}>
+    <summary style={{ cursor: "pointer" }}>Conseiller · {plot.advisor_id ? "Parcelle partagée" : "Accès privé"}</summary>
+    <p className="small muted">Le conseiller peut consulter cette parcelle et ses résultats. Vous pouvez retirer son accès à tout moment.</p>
+    {plot.advisor_id ? <button className="btn btn-sm" disabled={busy} onClick={() => change(null)}>Retirer l’accès</button> :
+      <form onSubmit={e => { e.preventDefault(); void change(email.trim()); }}>
+        <div className="field">
+          <label htmlFor="advisor-address">E-mail du conseiller</label>
+          <input id="advisor-address" className="input" type="email" required value={email} onChange={e => setEmail(e.target.value)} />
+        </div>
+        <button className="btn btn-primary btn-sm" disabled={busy}>Partager cette parcelle</button>
+      </form>}
+    {note && <p role="status" className="small">{note}</p>}
+  </details>;
+}
 
 const PlotMap = dynamic(() => import("@/components/map/PlotMap"), {
   ssr: false,
@@ -511,6 +548,10 @@ function Workspace({ session }: { session: Session }) {
                       {running ? "Calcul en cours…" : resultOutdated ? "Recalculer" : "Calculer aujourd'hui"}
                     </button>
                   </div>
+
+                  <AdvisorAccess key={current.public_id} plot={current} token={session.token}
+                    onChange={advisor_id => setPlots(list => list.map(p =>
+                      p.id === current.id ? { ...p, advisor_id } : p))} />
 
                   {latest && resultOutdated && (
                     <div className="notice" role="status" style={{ marginTop: 14, alignItems: "center", flexWrap: "wrap" }}>

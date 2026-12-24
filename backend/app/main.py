@@ -14,7 +14,10 @@ async def lifespan(application: FastAPI):
     async with manage_prithvi_client(application, settings):
         yield
 
-app = FastAPI(title="Qatra API", version=settings.engine_version, lifespan=lifespan)
+if settings.production and (len(settings.jwt_secret) < 32 or settings.satellite_demo_fallback):
+    raise RuntimeError("Production requires a strong JWT_SECRET and live satellite data")
+app = FastAPI(title="Qatra API", version=settings.engine_version, lifespan=lifespan,
+              openapi_url=None if settings.production else "/openapi.json")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,

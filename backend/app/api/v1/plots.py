@@ -6,7 +6,8 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, EmailStr, Field, model_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_farmer
@@ -23,7 +24,9 @@ router = APIRouter()
 
 
 class AdvisorAssignment(BaseModel):
+    model_config = {"extra": "forbid"}
     advisor_id: int | None = None
+    advisor_email: EmailStr | None = None
 
 
 @router.put("/{public_id}/advisor")
@@ -36,11 +39,18 @@ def assign_advisor(
     plot = db.query(Plot).filter(Plot.public_id == public_id, Plot.owner_id == farmer.id).first()
     if plot is None:
         raise HTTPException(status_code=404, detail="Plot not found")
-    if body.advisor_id is not None:
-        advisor = db.get(Farmer, body.advisor_id)
+    if not body.model_fields_set or len(body.model_fields_set) != 1:
+        raise HTTPException(422, "Specify an advisor or explicitly remove access")
+    advisor_id = body.advisor_id
+    if body.advisor_email is not None or advisor_id is not None:
+        advisor = (db.query(Farmer).filter_by(email=body.advisor_email).first()
+                   if body.advisor_email else db.get(Farmer, advisor_id))
         if advisor is None or advisor.role != "advisor":
             raise HTTPException(status_code=422, detail="A valid advisor is required")
-    plot.advisor_id = body.advisor_id
+        if settings.production and advisor.email.casefold() == "advisor@example.com":
+            raise HTTPException(status_code=422, detail="A valid advisor is required")
+        advisor_id = advisor.id
+    plot.advisor_id = advisor_id
     db.commit()
     return {"public_id": plot.public_id, "advisor_id": plot.advisor_id}
 
@@ -63,6 +73,7 @@ class SuitabilityCheckIn(BaseModel):
 
 
 class PlotOut(BaseModel):
+    advisor_id: int | None = None
     id: int
     public_id: str
     crop: str
@@ -139,6 +150,7 @@ def _normalize_feature(body: PlotCreate | PlotUpdate) -> dict[str, Any] | None:
 
 def _plot_out(plot: Plot) -> PlotOut:
     return PlotOut(
+        advisor_id=plot.advisor_id,
         id=plot.id,
         public_id=plot.public_id,
         crop=plot.crop,
@@ -400,7 +412,11 @@ def create_plot(
                                   block_incompatible=False)
     plot.geom = geojson_to_text(feature)
     db.add(plot)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "public_id already exists") from None
     db.refresh(plot)
     return _plot_out(plot)
 

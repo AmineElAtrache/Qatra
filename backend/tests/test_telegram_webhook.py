@@ -13,6 +13,26 @@ from app.main import app
 from app.api.v1 import telegram
 
 
+def test_unconfigured_webhook_never_accepts_an_update(monkeypatch):
+    monkeypatch.setattr(telegram.settings, "telegram_webhook_secret", "")
+    with TestClient(app) as client:
+        assert client.post("/api/v1/telegram/webhook", json={}).status_code == 403
+
+
+def test_polling_only_processes_private_link_commands(monkeypatch):
+    import asyncio
+    from app.workers import telegram as poller
+
+    handler = AsyncMock()
+    monkeypatch.setattr(poller, "handle_update", handler)
+    msg = {"chat": {"id": 10, "type": "private"}, "from": {"id": 10}, "text": "/start abc"}
+    for change in [{"text": "hello"}, {"from": {"id": 11}}, {"chat": {"type": "group", "id": 10}}]:
+        asyncio.run(poller.process_update({"message": {**msg, **change}}))
+    handler.assert_not_awaited()
+    asyncio.run(poller.process_update({"message": msg}))
+    handler.assert_awaited_once()
+
+
 def test_telegram_webhook_uses_unified_ask_handler(monkeypatch):
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
@@ -31,10 +51,10 @@ def test_telegram_webhook_uses_unified_ask_handler(monkeypatch):
         calls.append((question, payload, language))
         return {"answer": "Stored-state response"}
 
-    monkeypatch.setattr(telegram.settings, "telegram_webhook_secret", "")
+    monkeypatch.setattr(telegram.settings, "telegram_webhook_secret", "test-secret")
     monkeypatch.setattr(telegram, "ask_qatra", fake_ask_qatra)
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers={"X-Telegram-Bot-Api-Secret-Token": "test-secret"}) as client:
             response = client.post(
                 "/api/v1/telegram/webhook",
                 json={
@@ -85,11 +105,11 @@ def test_farmer_can_link_telegram_and_enable_personal_notifications(monkeypatch)
     send = AsyncMock(return_value={"delivered": True})
     monkeypatch.setattr(telegram.settings, "telegram_bot_token", "test-token")
     monkeypatch.setattr(telegram.settings, "telegram_bot_username", "Qatra_Eniad_bot")
-    monkeypatch.setattr(telegram.settings, "telegram_webhook_secret", "")
+    monkeypatch.setattr(telegram.settings, "telegram_webhook_secret", "test-secret")
     monkeypatch.setattr(telegram, "_telegram_send", send)
     token = create_access_token(str(farmer_id))
 
-    with TestClient(app) as client:
+    with TestClient(app, headers={"X-Telegram-Bot-Api-Secret-Token": "test-secret"}) as client:
         status = client.get(
             "/api/v1/telegram/link",
             headers={"Authorization": f"Bearer {token}"},

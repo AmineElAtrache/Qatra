@@ -1,0 +1,96 @@
+# Apply last, after the GEE and Prithvi overrides. Compose >= 2.24.4.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+x-backend: &backend
+  image: qatra-runtime-api:local
+  build:
+    context: ./backend
+  restart: unless-stopped
+  logging: *logging
+  volumes: !override
+    - ./backend/artifacts:/app/artifacts
+    - ./docs:/docs:ro
+    - ${GEE_EARTHENGINE_CREDENTIALS_DIR:?missing EE credentials}:/root/.config/earthengine:ro
+    - ./services/prithvi/evaluation:/app/prithvi-evaluations:ro
+x-env: &env
+  PRODUCTION: "true"
+  SATELLITE_DEMO_FALLBACK: "false"
+  TELEGRAM_WEBHOOK_SECRET: ""
+  TELEGRAM_CHAT_ID: ""
+  TELEGRAM_DEMO_ACCOUNT_EMAIL: ""
+  NOTIFICATION_CHANNEL: web
+  JWT_SECRET: ${JWT_SECRET:?Set a random application secret}
+  PYTHONUNBUFFERED: "1"
+
+services:
+  db:
+    ports: !reset []
+    restart: unless-stopped
+    logging: *logging
+  redis:
+    ports: !reset []
+    restart: unless-stopped
+    logging: *logging
+  api:
+    <<: *backend
+    environment:
+      <<: *env
+      CORS_ORIGINS: ${QATRA_ORIGIN:?Set public origin}
+    ports: !reset []
+    command: ["sh", "-ec", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*' --no-access-log"]
+  worker:
+    <<: *backend
+    environment: *env
+    command: ["python", "-m", "app.workers.daily", "--loop", "--interval", "86400", "--sleep", "60"]
+  telegram:
+    image: qatra-runtime-api:local
+    profiles: ["telegram"]
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      <<: *env
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      DATABASE_URL: postgresql+psycopg://qatra:qatra@db:5432/qatra
+      PYTHONPATH: /app/app/agent-ai-ask/src
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["python", "-m", "app.workers.telegram"]
+  web:
+    image: qatra-runtime-web:local
+    build:
+      context: ./web
+      dockerfile: Dockerfile.production
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      NEXT_PUBLIC_API_URL: ""
+    ports: !reset []
+    volumes: !reset []
+    command: ["node", "node_modules/next/dist/bin/next", "start", "-H", "0.0.0.0"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1))"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 20s
+  gateway:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    logging: *logging
+    ports: ["3000:80"]
+    volumes:
+      - ./qatra.nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      web:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/api/v1/health"]
+      interval: 30s
+      timeout: 6s
+      retries: 3

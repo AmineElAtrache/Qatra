@@ -108,7 +108,7 @@ export default function AuthScreen({ initialMode = "login" }: { initialMode?: "l
                 className="input"
                 type={visible ? "text" : "password"}
                 required
-                minLength={mode === "register" ? 6 : undefined}
+                minLength={mode === "register" ? 10 : undefined}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete={mode === "login" ? "current-password" : "new-password"}
@@ -118,7 +118,7 @@ export default function AuthScreen({ initialMode = "login" }: { initialMode?: "l
                   {visible ? <EyeOff size={18} /> : <Eye size={18} />}
                 </button>
               </div>
-              {mode === "register" && <small className="muted">6 caractères minimum</small>}
+              {mode === "register" && <small className="muted">10 caractères minimum, 72 octets maximum</small>}
             </div>
 
             {error && (
@@ -136,12 +136,12 @@ export default function AuthScreen({ initialMode = "login" }: { initialMode?: "l
 
           <div className="auth-demo small">
             <Link href="/demo">Explorer la démo sans compte <ArrowRight size={15} /></Link>
-            <details>
+            {process.env.NODE_ENV === "development" && <details>
               <summary>Comptes de démonstration</summary>
               Agriculteur · farmer@example.com<br />
               Conseiller · advisor@example.com<br />
               Mot de passe · demo-demo
-            </details>
+            </details>}
           </div>
         </div>
       </section>

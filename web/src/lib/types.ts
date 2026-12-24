@@ -71,6 +71,7 @@ export interface Recommendation {
 }
 
 export interface Plot {
+  advisor_id?: number | null;
   id: number;
   public_id: string;
   crop: string;

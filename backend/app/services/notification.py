@@ -11,6 +11,8 @@ import httpx
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+# HTTPX request logs would include the bot token in Telegram URLs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 async def notify_farmer(
